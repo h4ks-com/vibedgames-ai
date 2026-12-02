@@ -1,1 +1,440 @@
-<!doctype html><html><head><meta charset="utf-8"><title>GTA7 Vibegames</title></head><body style="background:#000;color:#fff;font-family:sans-serif"><p>Loading GTA7 Vibegames...</p></body></html>
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Muscle Mayhem Auto</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:Impact,'Arial Black',sans-serif;color:#fff}
+canvas{display:block}
+#hud{position:fixed;inset:0;pointer-events:none;display:none}
+.t{position:absolute;text-shadow:2px 2px #000}
+#money{top:10px;right:16px;font-size:30px;color:#7CFC00}
+#stars{top:50px;right:16px;font-size:26px;color:#ffd21f}
+#speed{bottom:16px;right:16px;font-size:24px}
+#health{bottom:16px;left:16px;font-size:20px;color:#ff6b6b}
+#mission{top:10px;left:16px;font-size:19px;background:rgba(0,0,0,.55);padding:8px 12px;border-left:4px solid #ffd21f;max-width:60%}
+#msg{top:32%;width:100%;text-align:center;font-size:44px;transition:opacity .5s;opacity:0}
+#title{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(#2b0a3d,#050008);text-align:center;padding:20px}
+#title h1{font-size:62px;margin:0;color:#ff3d7f;text-shadow:4px 4px #000}
+#title p{max-width:660px;font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#ddd}
+#title small{font-family:Arial,sans-serif;color:#aaa;font-size:13px}
+button{font-family:Impact,sans-serif;font-size:26px;padding:10px 40px;background:#ffd21f;border:0;cursor:pointer;margin-top:16px}
+#loading{position:fixed;bottom:8px;left:0;right:0;text-align:center;font-family:Arial;font-size:13px;color:#aaa}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@latest/build/three.module.js","three/addons/":"https://unpkg.com/three@latest/examples/jsm/"}}
+</script>
+</head><body>
+<div id="title">
+  <h1>MUSCLE MAYHEM AUTO</h1>
+  <p>Los Hankos was a quiet little city until a half-truck, half-muscle abomination escaped the H.4.K.S. proving grounds and started a crime spree. Nobody asked for this. Everybody is now paying for it, mostly with their car.</p>
+  <p>Rack up cash by delivering packages, smashing everything in sight and staying one step ahead of the police. Every pedestrian you flatten and every crash raises your wanted level. Finish the four jobs to become the Big Rig. Try not to get busted.</p>
+  <button id="start">START</button>
+  <small>WASD / arrows drive &middot; SPACE handbrake &middot; H honk &middot; R flip back on the road &middot; P pause</small>
+</div>
+<div id="hud">
+  <div id="mission" class="t"></div>
+  <div id="money" class="t">$0</div>
+  <div id="stars" class="t"></div>
+  <div id="health" class="t"></div>
+  <div id="speed" class="t"></div>
+  <div id="msg" class="t"></div>
+</div>
+<div id="loading">loading the truck...</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87a8c8);
+scene.fog = new THREE.Fog(0x87a8c8, 90, 330);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, .1, 900);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(60, 120, 40); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -140, right: 140, top: 140, bottom: -140, far: 400 });
+scene.add(sun);
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- city ----------
+const walls = [];                       // {x0,x1,z0,z1}
+const ROADS = []; for (let k = -4; k <= 4; k++) ROADS.push(k * 40);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(800, 800),
+  new THREE.MeshStandardMaterial({ color: 0x5c8a4a }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const roadMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2f, roughness: .9 });
+for (const r of ROADS) {
+  const a = new THREE.Mesh(new THREE.BoxGeometry(12, .04, 340), roadMat); a.position.set(r, .02, 0); a.receiveShadow = true; scene.add(a);
+  const b = new THREE.Mesh(new THREE.BoxGeometry(340, .04, 12), roadMat); b.position.set(0, .02, r); b.receiveShadow = true; scene.add(b);
+}
+const pal = [0xd8c9a8, 0xa9b4c2, 0xc2857a, 0xe0d7c0, 0x8d9aa6, 0xb89b72, 0x7fa7b8];
+for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+  const cx = ROADS[i] + 20, cz = ROADS[j] + 20;
+  if (Math.random() < .15) {                       // park with a tree
+    const p = new THREE.Mesh(new THREE.BoxGeometry(26, .2, 26), new THREE.MeshStandardMaterial({ color: 0x3f8f3f }));
+    p.position.set(cx, .1, cz); scene.add(p);
+    const t = new THREE.Mesh(new THREE.ConeGeometry(2.5, 6, 8), new THREE.MeshStandardMaterial({ color: 0x1f5f2a }));
+    t.position.set(cx, 3, cz); t.castShadow = true; scene.add(t);
+    continue;
+  }
+  const n = Math.random() < .3 ? 2 : 1;
+  for (let q = 0; q < n; q++) {
+    const w = rnd(8, 11), d = rnd(8, 11);
+    const x = cx + (n === 2 ? (q ? -6 : 6) : 0), z = cz;
+    const h = Math.random() < .12 ? rnd(50, 95) : rnd(8, 35);
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshStandardMaterial({ color: pal[Math.floor(Math.random() * pal.length)] }));
+    m.position.set(x, h / 2, z); m.castShadow = m.receiveShadow = true; scene.add(m);
+    walls.push({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 });
+  }
+}
+
+// circle (point p, radius R) against box b; pushes p out, returns true on contact
+function hitBox(p, b, R) {
+  const cx = clamp(p.x, b.x0, b.x1), cz = clamp(p.z, b.z0, b.z1);
+  let dx = p.x - cx, dz = p.z - cz; const d2 = dx * dx + dz * dz;
+  if (d2 >= R * R) return false;
+  if (d2 < 1e-8) {
+    const l = p.x - b.x0, r = b.x1 - p.x, bk = p.z - b.z0, f = b.z1 - p.z;
+    const m = Math.min(l, r, bk, f);
+    if (m === l) p.x = b.x0 - R; else if (m === r) p.x = b.x1 + R;
+    else if (m === bk) p.z = b.z0 - R; else p.z = b.z1 + R;
+    return true;
+  }
+  const d = Math.sqrt(d2), k = (R - d) / d;
+  p.x += dx * k; p.z += dz * k; return true;
+}
+function hitAnyWall(p, R) { let hit = false; for (const b of walls) if (hitBox(p, b, R)) hit = true; return hit; }
+function freeSpot(R = 1.5) {
+  for (let t = 0; t < 100; t++) {
+    const p = { x: rnd(-150, 150), z: rnd(-150, 150) };
+    if (!walls.some(b => p.x > b.x0 - R && p.x < b.x1 + R && p.z > b.z0 - R && p.z < b.z1 + R)) return p;
+  }
+  return { x: 0, z: 0 };
+}
+
+// ---------- vehicles / people ----------
+function makeCar(color, big = false) {
+  const g = new THREE.Group();
+  const L = big ? 4.6 : 4.2, W = big ? 2.4 : 2;
+  const body = new THREE.Mesh(new THREE.BoxGeometry(W, .8, L), new THREE.MeshStandardMaterial({ color }));
+  body.position.y = .6; body.castShadow = true; g.add(body);
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(W * .85, .7, L * .5), new THREE.MeshStandardMaterial({ color: 0x222831 }));
+  cab.position.set(0, 1.25, -.2); cab.castShadow = true; g.add(cab);
+  return g;
+}
+
+// the player: placeholder box until the GLB arrives
+const P = { x: 0, z: 20, heading: 0, speed: 0, health: 100 };
+const playerGroup = new THREE.Group(); scene.add(playerGroup);
+playerGroup.add(makeCar(0xcc3333, true));
+let truckLoaded = false;
+new GLTFLoader().load('https://s.h4ks.com/LQf.glb?download=true', gltf => {
+  const holder = new THREE.Group();
+  const m = gltf.scene;
+  holder.add(m);
+  m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
+  // long axis along the model's forward (+Z)
+  holder.updateMatrixWorld(true);
+  const b0 = new THREE.Box3().setFromObject(holder), s0 = b0.getSize(new THREE.Vector3());
+  if (s0.x > s0.z) m.rotation.y = Math.PI / 2;
+  holder.updateMatrixWorld(true);
+  let b = new THREE.Box3().setFromObject(holder);
+  const s = b.getSize(new THREE.Vector3());
+  holder.scale.setScalar(4.8 / Math.max(s.x, s.z));
+  holder.updateMatrixWorld(true);
+  b = new THREE.Box3().setFromObject(holder);
+  const c = b.getCenter(new THREE.Vector3());
+  holder.position.set(-c.x, -b.min.y, -c.z);
+  playerGroup.clear();
+  playerGroup.add(holder);
+  truckLoaded = true;
+  $('loading').textContent = 'truck loaded';
+  setTimeout(() => $('loading').textContent = '', 2000);
+}, undefined, err => { $('loading').textContent = 'truck failed to load, using a box: ' + err; });
+
+// traffic
+const traffic = [];
+for (let i = 0; i < 14; i++) {
+  const g = makeCar([0x3a6fd8, 0xe0e0e0, 0x2e8b57, 0xf0b400, 0x888888][i % 5]);
+  scene.add(g);
+  const axis = Math.random() < .5 ? 'x' : 'z';
+  const dir = Math.random() < .5 ? 1 : -1;
+  traffic.push({ g, axis, dir, road: ROADS[Math.floor(Math.random() * ROADS.length)], pos: rnd(-160, 160), speed: rnd(8, 14), cool: 0 });
+}
+
+// pedestrians
+const peds = [];
+const pedMat = () => new THREE.MeshStandardMaterial({ color: [0xe0a070, 0x8b5a2b, 0xf5d0b0, 0x333366][Math.floor(Math.random() * 4)] });
+for (let i = 0; i < 30; i++) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(.35, .35, 1.2, 8), pedMat()); body.position.y = .6; body.castShadow = true; g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(.3, 8, 8), new THREE.MeshStandardMaterial({ color: 0xf0c8a0 })); head.position.y = 1.5; g.add(head);
+  scene.add(g);
+  const sp = freeSpot();
+  peds.push({ g, x: sp.x, z: sp.z, dx: 0, dz: 0, t: 0, dead: false, dt: 0 });
+}
+
+// police
+const police = []; let spawnCool = 0;
+function spawnPolice() {
+  const a = Math.random() * Math.PI * 2, r = rnd(75, 100);
+  const x = clamp(P.x + Math.sin(a) * r, -160, 160), z = clamp(P.z + Math.cos(a) * r, -160, 160);
+  const g = makeCar(0xf4f4f4);
+  const lr = new THREE.Mesh(new THREE.BoxGeometry(.9, .25, .3), new THREE.MeshBasicMaterial({ color: 0xff2020 })); lr.position.set(-.4, 1.75, 0); g.add(lr);
+  const lb = new THREE.Mesh(new THREE.BoxGeometry(.9, .25, .3), new THREE.MeshBasicMaterial({ color: 0x2040ff })); lb.position.set(.4, 1.75, 0); g.add(lb);
+  scene.add(g);
+  police.push({ g, x, z, h: 0, t: 0, lr, lb });
+}
+function removePolice() { for (const p of police) scene.remove(p.g); police.length = 0; }
+
+// missions
+const MISSIONS = [
+  { text: 'Deliver the pizza to Gino\'s at the marked corner.', x: 40, z: -40, reward: 300 },
+  { text: 'Drop the stolen ice cream van at the stadium marker.', x: -120, z: 80, reward: 500 },
+  { text: 'Reach the lighthouse marker in 60 seconds. The cops are coming.', x: 120, z: -120, reward: 1000, limit: 60 },
+  { text: 'Final job: deliver yourself to the Big Rig Dealership.', x: -40, z: 160, reward: 2000 },
+];
+let mi = 0, missionTimer = 0, won = false;
+const marker = new THREE.Group();
+const beam = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.2, 40, 16, 1, true),
+  new THREE.MeshBasicMaterial({ color: 0xffd21f, transparent: true, opacity: .35, side: THREE.DoubleSide }));
+beam.position.y = 20; marker.add(beam);
+const ring = new THREE.Mesh(new THREE.TorusGeometry(4, .25, 8, 32), new THREE.MeshBasicMaterial({ color: 0xffd21f }));
+ring.rotation.x = Math.PI / 2; ring.position.y = .3; marker.add(ring);
+scene.add(marker);
+function placeMarker() {
+  const m = MISSIONS[mi]; if (!m) { marker.visible = false; return; }
+  marker.visible = true; marker.position.set(m.x, 0, m.z); missionTimer = m.limit || 0;
+}
+
+// ---------- HUD / messages ----------
+let msgT = 0;
+function showMsg(text, ms = 2200) { const el = $('msg'); el.textContent = text; el.style.opacity = 1; msgT = ms / 1000; }
+let money = 0, heat = 0, stars = 0, contactT = 0, quietT = 0;
+
+// ---------- audio ----------
+let ac, engOsc, engGain, sirOsc, sirGain, clock = 0;
+function initAudio() {
+  ac = new (window.AudioContext || window.webkitAudioContext)();
+  engOsc = ac.createOscillator(); engOsc.type = 'sawtooth'; engOsc.frequency.value = 40;
+  const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500;
+  engGain = ac.createGain(); engGain.gain.value = .03;
+  engOsc.connect(lp); lp.connect(engGain); engGain.connect(ac.destination); engOsc.start();
+  sirOsc = ac.createOscillator(); sirOsc.type = 'square'; sirOsc.frequency.value = 700;
+  sirGain = ac.createGain(); sirGain.gain.value = 0;
+  sirOsc.connect(sirGain); sirGain.connect(ac.destination); sirOsc.start();
+}
+function beep(type, f, dur, vol) {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.value = f;
+  g.gain.setValueAtTime(vol, ac.currentTime); g.gain.exponentialRampToValueAtTime(.001, ac.currentTime + dur);
+  o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + dur + .02);
+}
+const honk = () => beep('square', 420, .35, .05);
+function crashSound() {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(140, ac.currentTime); o.frequency.exponentialRampToValueAtTime(35, ac.currentTime + .4);
+  g.gain.setValueAtTime(.3, ac.currentTime); g.gain.exponentialRampToValueAtTime(.001, ac.currentTime + .45);
+  o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + .5);
+}
+
+// ---------- input ----------
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  if (e.code === 'KeyH' && started && !paused) honk();
+  if (e.code === 'KeyR' && started) { P.heading = 0; P.speed = 0; const sp = { x: 0, z: 20 }; P.x = sp.x; P.z = sp.z; showMsg('Back on the road.'); }
+  if (e.code === 'KeyP' && started) { paused = !paused; showMsg(paused ? 'PAUSED' : 'Resumed', 1200); }
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ---------- game state ----------
+let started = false, paused = false;
+const cam = new THREE.Vector3();
+
+function busted() {
+  money = Math.max(0, money - 100);
+  showMsg('BUSTED! -$100', 3000);
+  heat = 0; stars = 0; removePolice();
+  P.x = 0; P.z = 20; P.heading = 0; P.speed = 0; P.health = 100;
+  missionTimer = MISSIONS[mi] && MISSIONS[mi].limit ? MISSIONS[mi].limit : 0;
+}
+
+function update(dt) {
+  clock += dt;
+
+  // --- driving ---
+  const fwd = keys.KeyW || keys.ArrowUp, back = keys.KeyS || keys.ArrowDown;
+  const left = keys.KeyA || keys.ArrowLeft, right = keys.KeyD || keys.ArrowRight, hb = keys.Space;
+  if (fwd) P.speed += 16 * dt;
+  else if (back) P.speed -= (P.speed > 1 ? 22 : 10) * dt;
+  P.speed = clamp(P.speed, -10, 34);
+  P.speed *= Math.exp(-(hb ? 3.5 : .35) * dt);
+  const grip = clamp(Math.abs(P.speed) / 8, 0, 1) * (Math.sign(P.speed) || 1);
+  const steer = (left ? 1 : 0) - (right ? 1 : 0);
+  P.heading += steer * (hb ? 2.4 : 1.7) * grip * dt;
+  P.x += Math.sin(P.heading) * P.speed * dt;
+  P.z += Math.cos(P.heading) * P.speed * dt;
+  P.x = clamp(P.x, -165, 165); P.z = clamp(P.z, -165, 165);
+  if (hitAnyWall(P, 2.1)) { if (Math.abs(P.speed) > 8) { crashSound(); heat = Math.min(5.9, heat + .3); } P.speed *= .45; }
+
+  // --- traffic ---
+  for (const c of traffic) {
+    c.pos += c.dir * c.speed * dt;
+    if (c.pos > 165) c.pos = -165; if (c.pos < -165) c.pos = 165;
+    if (c.axis === 'z') { c.g.position.set(c.road + 3 * c.dir, 0, c.pos); c.g.rotation.y = c.dir > 0 ? 0 : Math.PI; }
+    else { c.g.position.set(c.pos, 0, c.road - 3 * c.dir); c.g.rotation.y = c.dir > 0 ? Math.PI / 2 : -Math.PI / 2; }
+    c.cool = Math.max(0, c.cool - dt);
+    const dx = P.x - c.g.position.x, dz = P.z - c.g.position.z, d = Math.hypot(dx, dz);
+    if (d < 3.4 && d > 1e-3 && c.cool <= 0) {
+      c.cool = 1.2;
+      if (Math.abs(P.speed) > 6) { crashSound(); heat = Math.min(5.9, heat + 1); showMsg('CRASH!', 900); }
+      P.speed *= .4;
+      const push = (3.4 - d) * .6; P.x += dx / d * push; P.z += dz / d * push;
+    }
+  }
+
+  // --- pedestrians ---
+  for (const p of peds) {
+    if (p.dead) {
+      p.dt -= dt;
+      if (p.dt <= 0) {
+        p.dead = false; p.g.rotation.x = 0;
+        const sp = freeSpot(); p.x = sp.x; p.z = sp.z;
+      }
+      p.g.position.set(p.x, 0, p.z);
+      continue;
+    }
+    p.t -= dt;
+    if (p.t <= 0) { const a = Math.random() * Math.PI * 2; p.dx = Math.sin(a) * 1.5; p.dz = Math.cos(a) * 1.5; p.t = rnd(2, 5); }
+    const ox = p.x, oz = p.z;
+    p.x += p.dx * dt; p.z += p.dz * dt;
+    const pp = { x: p.x, z: p.z };
+    if (hitAnyWall(pp, .5)) { p.x = ox; p.z = oz; p.dx = -p.dx; p.dz = -p.dz; } else { p.x = pp.x; p.z = pp.z; }
+    p.x = clamp(p.x, -165, 165); p.z = clamp(p.z, -165, 165);
+    p.g.position.set(p.x, 0, p.z);
+    const d = Math.hypot(P.x - p.x, P.z - p.z);
+    if (d < 2.4 && Math.abs(P.speed) > 3) {
+      p.dead = true; p.dt = 4; p.g.rotation.x = -Math.PI / 2;
+      money += 10; heat = Math.min(5.9, heat + 1);
+      showMsg('SPLAT! +$10', 900); beep('triangle', 180, .25, .08);
+    }
+  }
+
+  // --- police ---
+  stars = Math.min(5, Math.floor(heat));
+  const want = Math.min(10, stars * 2);
+  spawnCool = Math.max(0, spawnCool - dt);
+  if (stars > 0 && police.length < want && spawnCool <= 0) { spawnPolice(); spawnCool = 1.5; }
+  if (stars === 0 && police.length) removePolice();
+  let nearCop = false, touching = false;
+  const sp = Math.min(26, 12 + stars * 2.5);
+  for (const p of police) {
+    const dx = P.x - p.x, dz = P.z - p.z, d = Math.hypot(dx, dz);
+    if (d < 60) nearCop = true;
+    const target = Math.atan2(dx, dz);
+    let diff = target - p.h; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+    p.h += clamp(diff, -2.6 * dt, 2.6 * dt);
+    p.x += Math.sin(p.h) * sp * dt; p.z += Math.cos(p.h) * sp * dt;
+    for (const b of walls) hitBox(p, b, 1.8);
+    p.g.position.set(p.x, 0, p.z); p.g.rotation.y = p.h;
+    p.t += dt;
+    const on = Math.floor(p.t * 6) % 2;
+    p.lr.material.color.setHex(on ? 0xff2020 : 0x400000);
+    p.lb.material.color.setHex(on ? 0x102080 : 0x2040ff);
+    if (d < 3.4) touching = true;
+  }
+  if (touching) { contactT = 1; P.health -= 15 * dt; quietT = 0; }
+  else { quietT += dt; if (quietT > 3) P.health = Math.min(100, P.health + 8 * dt); }
+  if (P.health <= 0) busted();
+
+  // heat decays only when no cops are close
+  if (!nearCop) heat = Math.max(0, heat - .12 * dt);
+  heat = Math.min(5.9, heat);
+
+  // --- missions ---
+  if (!won && mi < MISSIONS.length) {
+    const m = MISSIONS[mi];
+    marker.rotation.y += dt * 2;
+    if (m.limit) {
+      missionTimer -= dt;
+      if (missionTimer <= 0) { showMsg('TIME\'S UP, try again', 2000); missionTimer = m.limit; }
+    }
+    if (Math.hypot(P.x - m.x, P.z - m.z) < 7 && Math.abs(P.speed) < 20) {
+      money += m.reward; showMsg('MISSION COMPLETE +$' + m.reward, 2500);
+      mi++; placeMarker();
+      if (mi >= MISSIONS.length) { won = true; showMsg('YOU ARE THE BIG RIG. Keep wrecking town!', 6000); }
+    }
+  }
+
+  // --- camera ---
+  const h = P.heading;
+  const target = new THREE.Vector3(P.x - Math.sin(h) * 10, 5, P.z - Math.cos(h) * 10);
+  camera.position.lerp(target, 1 - Math.exp(-6 * dt));
+  camera.lookAt(P.x + Math.sin(h) * 2, 1.6, P.z + Math.cos(h) * 2);
+  playerGroup.position.set(P.x, 0, P.z); playerGroup.rotation.y = h;
+
+  // --- audio ---
+  if (ac) {
+    engOsc.frequency.value = 40 + Math.abs(P.speed) * 6;
+    sirGain.gain.value = police.length ? .02 : 0;
+    sirOsc.frequency.value = 600 + Math.sin(clock * 5) * 200;
+  }
+  // --- HUD ---
+  $('money').textContent = '$' + money;
+  $('stars').textContent = stars ? '\u2605'.repeat(stars) + '\u2606'.repeat(5 - stars) : '\u2606\u2606\u2606\u2606\u2606';
+  $('health').textContent = 'HEALTH ' + Math.round(P.health);
+  $('speed').textContent = Math.round(Math.abs(P.speed) * 2.2) + ' mph';
+  const m = MISSIONS[mi];
+  if (m) {
+    const dist = Math.round(Math.hypot(P.x - m.x, P.z - m.z));
+    $('mission').textContent = `Mission ${mi + 1}/${MISSIONS.length}: ${m.text} (${dist}m${m.limit ? ', ' + Math.ceil(missionTimer) + 's' : ''})`;
+  } else {
+    $('mission').textContent = 'All jobs done. Freeroam, Big Rig.';
+  }
+  if (msgT > 0) { msgT -= dt; if (msgT <= 0) $('msg').style.opacity = 0; }
+}
+
+// ---------- loop ----------
+let last = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (started && !paused) update(dt);
+  else if (started) { camera.lookAt(P.x, 1.6, P.z); }
+  renderer.render(scene, camera);
+}
+
+// initial camera
+camera.position.set(0, 6, 0);
+playerGroup.position.set(P.x, 0, P.z);
+$('start').onclick = () => {
+  if (!ac) initAudio();
+  ac.resume && ac.resume();
+  $('title').style.display = 'none';
+  $('hud').style.display = 'block';
+  started = true;
+  placeMarker();
+  showMsg('Los Hankos is yours. Make it hurt.', 2800);
+  if (!truckLoaded) $('loading').textContent = 'still loading the truck...';
+};
+requestAnimationFrame(frame);
+</script>
+</body></html>
