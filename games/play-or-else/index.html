@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PLAY WITH ME</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: #000;
+    color: #e00;
+    font-family: "Courier New", monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 20px;
+    overflow: hidden;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    background: radial-gradient(ellipse at center, transparent 40%, rgba(120,0,0,0.6) 100%);
+    pointer-events: none;
+  }
+  h1 {
+    font-size: clamp(2rem, 8vw, 4rem);
+    margin: 0 0 10px;
+    text-shadow: 0 0 10px #f00;
+    letter-spacing: 4px;
+  }
+  #message {
+    font-size: clamp(1.4rem, 6vw, 2.6rem);
+    min-height: 3em;
+    margin: 20px 0;
+    color: #fff;
+    text-shadow: 0 0 8px #f00;
+  }
+  #timer {
+    font-size: clamp(3rem, 14vw, 7rem);
+    font-weight: bold;
+    color: #f00;
+    margin: 10px 0 20px;
+  }
+  button {
+    font-family: inherit;
+    font-size: 1.4rem;
+    padding: 14px 32px;
+    background: #300;
+    color: #f33;
+    border: 2px solid #f00;
+    cursor: pointer;
+    text-transform: uppercase;
+    letter-spacing: 2px;
+  }
+  button:hover { background: #600; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .shake { animation: shake 0.12s infinite; }
+  .flicker { animation: flicker 0.25s infinite; }
+  @keyframes shake {
+    0%   { transform: translate(0,0); }
+    25%  { transform: translate(-6px,3px); }
+    50%  { transform: translate(5px,-4px); }
+    75%  { transform: translate(-3px,-2px); }
+    100% { transform: translate(0,0); }
+  }
+  @keyframes flicker {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+  #banScreen, #gameScreen, #loseScreen { display: none; }
+  #banScreen.show, #gameScreen.show, #loseScreen.show { display: block; }
+  .small { color: #777; font-size: 0.9rem; margin-top: 30px; }
+</style>
+</head>
+<body>
+
+<div id="startScreen">
+  <h1>PLAY WITH ME</h1>
+  <p id="startText">A game. 30 seconds. Don't keep it waiting.</p>
+  <button id="startBtn">START GAME</button>
+</div>
+
+<div id="gameScreen">
+  <div id="timer">30</div>
+  <div id="message">Go</div>
+  <p class="small">Keep playing. It's watching.</p>
+</div>
+
+<div id="loseScreen">
+  <h1>YOU LOST</h1>
+  <p id="loseText">It waited. It was patient. It was not patient enough.</p>
+  <p class="small">You have been banned for breaking the rules.</p>
+</div>
+
+<div id="banScreen">
+  <h1>BANNED</h1>
+  <p>You're banned for breaking the rules.</p>
+  <p class="small">There is no appeal. The game remembers.</p>
+</div>
+
+<script>
+  const BAN_KEY = 'pwm_banned';
+  const DURATION = 30;
+
+  const $ = id => document.getElementById(id);
+  const startScreen = $('startScreen');
+  const gameScreen = $('gameScreen');
+  const loseScreen = $('loseScreen');
+  const banScreen = $('banScreen');
+  const timerEl = $('timer');
+  const msgEl = $('message');
+  const startBtn = $('startBtn');
+
+  // Escalating messages keyed by seconds elapsed
+  const script = [
+    { at: 0,  text: 'Go',                     level: 0 },
+    { at: 4,  text: 'Go.',                    level: 0 },
+    { at: 8,  text: 'What are you doing?',    level: 1 },
+    { at: 13, text: 'Seriously. What are you doing?', level: 1 },
+    { at: 17, text: 'WHY ARE YOU NOT PLAYING', level: 2 },
+    { at: 22, text: 'WHY ARE YOU NOT PLAYING?!', level: 2 },
+    { at: 25, text: 'PLAY. NOW.',             level: 3 },
+    { at: 27, text: 'I CAN SEE YOU',          level: 3 },
+    { at: 29, text: 'PLAY!!!',                level: 3 },
+  ];
+
+  let elapsed = 0;
+  let tickId = null;
+  let lastScriptIdx = -1;
+
+  function show(screen) {
+    [startScreen, gameScreen, loseScreen, banScreen].forEach(s => {
+      s.style.display = (s === screen) ? 'block' : 'none';
+    });
+  }
+
+  function setLevel(level) {
+    document.body.classList.toggle('shake', level >= 2);
+    document.body.classList.toggle('flicker', level >= 3);
+    timerEl.style.color = level >= 2 ? '#fff' : '#f00';
+  }
+
+  function updateMessage() {
+    let idx = 0;
+    for (let i = 0; i < script.length; i++) {
+      if (elapsed >= script[i].at) idx = i;
+    }
+    if (idx !== lastScriptIdx) {
+      lastScriptIdx = idx;
+      msgEl.textContent = script[idx].text;
+      setLevel(script[idx].level);
+    }
+  }
+
+  function tick() {
+    elapsed++;
+    const left = DURATION - elapsed;
+    timerEl.textContent = Math.max(left, 0);
+    updateMessage();
+    if (left <= 0) {
+      clearInterval(tickId);
+      lose();
+    }
+  }
+
+  function startGame() {
+    show(gameScreen);
+    elapsed = 0;
+    lastScriptIdx = -1;
+    timerEl.textContent = DURATION;
+    updateMessage();
+    tickId = setInterval(tick, 1000);
+  }
+
+  function lose() {
+    document.body.classList.remove('shake', 'flicker');
+    localStorage.setItem(BAN_KEY, JSON.stringify({ bannedAt: Date.now(), reason: 'broke the rules by not playing' }));
+    $('loseText').textContent = 'It waited. It was patient. It was not patient enough.';
+    show(loseScreen);
+  }
+
+  function checkBan() {
+    if (localStorage.getItem(BAN_KEY)) {
+      document.body.classList.remove('shake', 'flicker');
+      show(banScreen);
+      return true;
+    }
+    return false;
+  }
+
+  startBtn.addEventListener('click', () => {
+    if (checkBan()) return;
+    startGame();
+  });
+
+  // On load: if banned, the play flow is blocked immediately
+  if (checkBan()) {
+    startBtn.disabled = true;
+  } else {
+    show(startScreen);
+  }
+</script>
+</body>
+</html>
