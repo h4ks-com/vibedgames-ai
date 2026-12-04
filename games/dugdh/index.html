@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dugdh - Disk Usage Graph Data Hypervisor</title>
+<style>
+  body { font-family: system-ui, sans-serif; background:#0f1115; color:#e6e6e6; margin:0; padding:16px; }
+  h1 { font-size:1.4rem; margin:0 0 4px; }
+  .sub { color:#8a8f98; font-size:.9rem; margin-bottom:12px; }
+  textarea { width:100%; height:120px; background:#1a1d24; color:#e6e6e6; border:1px solid #2b2f3a; border-radius:6px; padding:8px; box-sizing:border-box; font-family:monospace; font-size:.8rem; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0; }
+  button, input[type=file] { background:#2b6cff; color:#fff; border:0; border-radius:6px; padding:8px 12px; font-size:.9rem; }
+  .tree { margin-top:12px; }
+  .node { display:flex; align-items:center; gap:8px; padding:3px 0; font-size:.85rem; cursor:pointer; }
+  .bar { height:14px; border-radius:3px; background:linear-gradient(90deg,#2b6cff,#7c4dff); min-width:2px; flex-shrink:0; }
+  .name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:45vw; }
+  .size { color:#8a8f98; margin-left:auto; white-space:nowrap; padding-left:8px; }
+  .children { margin-left:16px; border-left:1px dashed #2b2f3a; padding-left:8px; }
+  .total { font-weight:bold; margin-bottom:6px; }
+</style>
+</head>
+<body>
+<h1>dugdh</h1>
+<div class="sub">Disk Usage Graph Data Hypervisor. Paste <code>du -ab</code> output (size, tab, path) or load a file.</div>
+<textarea id="input" placeholder="4096	/home/user
+1048576	/home/user/projects
+524288	/home/user/projects/app
+524288	/home/user/projects/app/data.bin
+..."></textarea>
+<div class="row">
+  <button id="render">Render</button>
+  <button id="sample">Load sample</button>
+  <input type="file" id="file" accept=".txt,text/plain">
+</div>
+<div id="out" class="tree"></div>
+<script>
+const fmt = n => {
+  const u = ['B','KiB','MiB','GiB','TiB']; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(1) : n) + ' ' + u[i];
+};
+
+function parse(text) {
+  const root = { name: '', path: '', size: 0, children: new Map() };
+  for (const line of text.split('\n')) {
+    const m = line.match(/^\s*(\d+)\s+(.+?)\s*$/);
+    if (!m) continue;
+    const size = parseInt(m[1], 10);
+    const path = m[2].replace(/\/+$/, '') || '/';
+    const parts = path.split('/').filter(Boolean);
+    let node = root;
+    let acc = '';
+    for (const p of parts) {
+      acc += '/' + p;
+      if (!node.children.has(p)) node.children.set(p, { name: p, path: acc, size: 0, children: new Map() });
+      node = node.children.get(p);
+    }
+    node.size = size; // du reports cumulative sizes per path
+  }
+  // roll up sizes where a parent has no explicit size
+  const total = (n) => {
+    let kids = 0;
+    for (const c of n.children.values()) kids += total(c);
+    n.size = Math.max(n.size, kids);
+    return n.size;
+  };
+  total(root);
+  return root;
+}
+
+function nodeEl(n, maxSize) {
+  const wrap = document.createElement('div');
+  const row = document.createElement('div');
+  row.className = 'node';
+  const pct = maxSize ? (n.size / maxSize) * 100 : 0;
+  row.innerHTML = '<span class="bar" style="width:' + Math.max(pct * 2, 2) + 'px"></span>' +
+    '<span class="name"></span><span class="size">' + fmt(n.size) + ' (' + pct.toFixed(1) + '%)</span>';
+  row.querySelector('.name').textContent = n.name || n.path || '/';
+  wrap.appendChild(row);
+  const kids = [...n.children.values()].sort((a, b) => b.size - a.size);
+  if (kids.length) {
+    const box = document.createElement('div');
+    box.className = 'children';
+    box.style.display = 'none';
+    for (const k of kids) box.appendChild(nodeEl(k, maxSize));
+    row.addEventListener('click', () => { box.style.display = box.style.display === 'none' ? '' : 'none'; });
+    wrap.appendChild(box);
+  }
+  return wrap;
+}
+
+function render(text) {
+  const out = document.getElementById('out');
+  out.innerHTML = '';
+  const root = parse(text);
+  if (!root.children.size) { out.textContent = 'No valid "size<TAB>path" lines found.'; return; }
+  const top = document.createElement('div');
+  top.className = 'total';
+  top.textContent = 'Total: ' + fmt(root.size) + '  (tap a row to expand)';
+  out.appendChild(top);
+  const kids = [...root.children.values()].sort((a, b) => b.size - a.size);
+  for (const k of kids) out.appendChild(nodeEl(k, root.size));
+}
+
+const SAMPLE = `4294967296	/home/user
+3221225472	/home/user/projects
+2147483648	/home/user/projects/app
+1073741824	/home/user/projects/app/data.bin
+1073741824	/home/user/projects/app/node_modules
+536870912	/home/user/Videos
+536870912	/home/user/Videos/clip.mkv
+134217728	/home/user/Downloads
+67108864	/home/user/.cache`;
+
+document.getElementById('input').value = SAMPLE;
+document.getElementById('render').onclick = () => render(document.getElementById('input').value);
+document.getElementById('sample').onclick = () => { document.getElementById('input').value = SAMPLE; render(SAMPLE); };
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => { document.getElementById('input').value = r.result; render(r.result); };
+  r.readAsText(f);
+};
+render(SAMPLE);
+</script>
+</body>
+</html>
