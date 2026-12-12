@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>scarf</title>
+<style>
+  body{margin:0;background:#000;color:#888;font-family:monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh}
+  canvas{width:min(96vw,1000px);height:auto;image-rendering:pixelated}
+  #hint{font-size:12px;margin-top:6px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">1-4: palette · q: quit</div>
+<script>
+const COLS = 80, ROWS = 24, CW = 10, CH = 20;
+const cv = document.getElementById('c');
+cv.width = COLS * CW; cv.height = ROWS * CH;
+const ctx = cv.getContext('2d');
+const hint = document.getElementById('hint');
+
+// xterm 256-colour palette -> RGB
+const base16 = [[0,0,0],[128,0,0],[0,128,0],[128,128,0],[0,0,128],[128,0,128],[0,128,128],[192,192,192],
+                [128,128,128],[255,0,0],[0,255,0],[255,255,0],[0,0,255],[255,0,255],[0,255,255],[255,255,255]];
+function rgb(n){
+  if (n < 16) return base16[n];
+  if (n < 232) {
+    n -= 16;
+    const lv = [0,95,135,175,215,255];
+    return [lv[Math.floor(n/36)], lv[Math.floor(n/6)%6], lv[n%6]];
+  }
+  const v = 8 + (n-232)*10;
+  return [v,v,v];
+}
+function css(n){ const c3 = rgb(n); return `rgb(${c3[0]},${c3[1]},${c3[2]})`; }
+
+const R = [90,126,150,60,110];
+const Q = [222,250,90,126];
+const P = [231,231,255,196,217,231,22,28];
+const S = [22,28,34,196,160,28,46,196];
+const rnd = n => Math.floor(Math.random() * n);
+
+const a = new Array(82).fill(0), b = new Array(82).fill(0);
+const c = new Array(82).fill(0), d = new Array(82).fill(0);
+const G = [];
+for (let y = 0; y < ROWS; y++) G.push(new Array(COLS).fill(0));
+
+let s = 0, u = 0, g = 0, r = 90, q = 222;
+let pending = null, running = true;
+
+for (let x = 0; x < 80; x++) { a[x] = rnd(2); b[x] = rnd(14) === 0 ? 1 : 0; }
+
+// one generation step; i is the C post-increment value, writes index i-1
+function gen(i){
+  s = (s % 4) * 2 + (a[i] & 1);
+  a[i-1] = (r >> s) & 1;
+  c[i-1] = !a[i-1] ? 0 : c[i-1] ? c[i-1] : c[i] ? c[i] : (i > 1 && c[i-2]) ? c[i-2] : P[rnd(8)];
+  u = (u % 4) * 2 + (b[i] & 1);
+  b[i-1] = (q >> u) & 1;
+  d[i-1] = !b[i-1] ? 0 : d[i-1] ? d[i-1] : d[i] ? d[i] : (i > 1 && d[i-2]) ? d[i-2] : S[rnd(8)];
+  G[g % 14][i-1] = c[i-1] ? c[i-1] : 124;
+  G[14 + g % 10][i-1] = d[i-1] ? d[i-1] : 231;
+}
+
+function render(){
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const v = y < 14 ? G[(g + y + 1) % 14][x] : G[14 + (g + y - 13) % 10][x];
+      ctx.fillStyle = css(v);
+      ctx.fillRect(x * CW, y * CH, CW, CH);
+    }
+  }
+}
+
+function frame(){
+  if (!running) return;
+  render();
+  if (rnd(35) === 0) r = R[rnd(5)];
+  if (rnd(25) === 0) {
+    q = Q[rnd(4)];
+    if (q > 200) for (let x = 0; x < 80; x++) b[x] = rnd(15) === 0 ? 1 : 0;
+  }
+  if (pending !== null) {
+    const key = pending; pending = null;
+    if (key === 'q') { running = false; hint.textContent = 'stopped - reload to restart'; return; }
+    if (key > '0' && key < '5') q = Q[key.charCodeAt(0) - 49];
+  }
+  g++; s = 0; u = 0;
+  for (let i = 2; i <= 81; i++) gen(i);   // covers indices 1..80
+  setTimeout(frame, 45);
+}
+
+document.addEventListener('keydown', e => { pending = e.key; });
+frame();
+</script>
+</body>
+</html>
