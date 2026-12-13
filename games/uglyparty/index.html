@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>ugly christmas party</title>
+<style>
+body{margin:0;background:#000;color:#aaa;font-family:monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh}
+canvas{image-rendering:pixelated;max-width:100vw;max-height:80vh;width:auto;height:auto;cursor:pointer}
+#ctl{font-size:12px;margin-top:6px}
+#info{font-size:12px;margin-top:4px;min-height:14px}
+input,button{background:#111;color:#ccc;border:1px solid #444;font-family:monospace;font-size:12px}
+</style></head><body>
+<canvas id="c" width="960" height="600"></canvas>
+<div id="ctl">seed <input id="seed" size="12"> <button id="go">new party</button> <button id="rnd">random</button> &middot; click a guest to see their outfit</div>
+<div id="info"></div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const W=34,H=58,CWD=960,CHT=600,FLOOR=380;
+
+// ---------- seeded helpers ----------
+function mulberry(seed){let a=seed>>>0;return()=>{a=(a+0x6D2B79F5)|0;let t=Math.imul(a^(a>>>15),1|a);t=(t+Math.imul(t^(t>>>7),61|t))^t;return((t^(t>>>14))>>>0)/4294967296;};}
+function hashStr(s){let h=2166136261>>>0;for(const ch of s){h^=ch.charCodeAt(0);h=Math.imul(h,16777619)>>>0;}return h>>>0;}
+const pick=(R,a)=>a[Math.floor(R()*a.length)];
+const rgb=(r,g,b)=>`rgb(${r},${g},${b})`;
+const randCol=R=>rgb(Math.floor(R()*256),Math.floor(R()*256),Math.floor(R()*256));
+const SKIN=['#f1c27d','#e0ac69','#c68642','#8d5524','#ffdbac','#f5d0b0'];
+const HAIR=['#3b2314','#8a5a2b','#f2d16b','#c0392b','#222222','#bbbbbb'];
+
+// ---------- wallpaper groups (from the ugly outfit page) ----------
+const I=[1,0,0,1],N=[-1,0,0,-1],MX=[1,0,0,-1],MY=[-1,0,0,1];
+const R4=[0,-1,1,0],SW=[0,1,1,0],R6=[0,-1,1,1],R3=[-1,-1,1,0],MH=[1,1,0,-1];
+const GEN={
+  p1:{t:'sq',g:[]}, p2:{t:'sq',g:[[N,[0,0]]]},
+  pm:{t:'rect',g:[[MX,[0,0]]]}, pg:{t:'rect',g:[[MX,[6,0]]]},
+  cm:{t:'rect',g:[[MX,[0,0]],[I,[6,6]]]}, pmm:{t:'rect',g:[[MX,[0,0]],[MY,[0,0]]]},
+  pmg:{t:'rect',g:[[MX,[0,0]],[MY,[0,6]]]}, pgg:{t:'rect',g:[[MX,[6,0]],[MY,[0,6]]]},
+  cmm:{t:'rect',g:[[MX,[0,0]],[MY,[0,0]],[I,[6,6]]]},
+  p4:{t:'sq',g:[[R4,[0,0]]]}, p4m:{t:'sq',g:[[R4,[0,0]],[SW,[0,0]]]}, p4g:{t:'sq',g:[[R4,[0,0]],[SW,[6,6]]]},
+  p3:{t:'hex',g:[[R3,[0,0]]]}, p3m1:{t:'hex',g:[[R3,[0,0]],[MH,[0,0]]]}, p31m:{t:'hex',g:[[R3,[0,0]],[MH,[8,8]]]},
+  p6:{t:'hex',g:[[R6,[0,0]]]}, p6m:{t:'hex',g:[[R6,[0,0]],[MH,[0,0]]]}
+};
+const GROUPS=Object.keys(GEN);
+const mod12=x=>((x%12)+12)%12;
+function mul(A,B){return[A[0]*B[0]+A[1]*B[2],A[0]*B[1]+A[1]*B[3],A[2]*B[0]+A[3]*B[2],A[2]*B[1]+A[3]*B[3]];}
+function compose(g,h){const A=mul(g.A,h.A);const tx=g.A[0]*h.t[0]+g.A[1]*h.t[1]+g.t[0];const ty=g.A[2]*h.t[0]+g.A[3]*h.t[1]+g.t[1];return{A,t:[mod12(tx),mod12(ty)]};}
+function closure(gens){
+  const key=e=>e.A.join(',')+'|'+e.t.join(',');
+  const id={A:I,t:[0,0]};const seen=new Map([[key(id),id]]);const queue=[id];
+  while(queue.length){const e=queue.shift();for(const[A,t]of gens){const n=compose({A,t},e);const k=key(n);if(!seen.has(k)){seen.set(k,n);queue.push(n);}}}
+  return[...seen.values()];
+}
+function canon(u,v,els){
+  let bu=Infinity,bv=Infinity;
+  for(const e of els){
+    let x=e.A[0]*u+e.A[1]*v+e.t[0]/12;let y=e.A[2]*u+e.A[3]*v+e.t[1]/12;
+    x=x-Math.floor(x);x=Math.round(x*1e6)/1e6;if(x>=1)x=0;
+    y=y-Math.floor(y);y=Math.round(y*1e6)/1e6;if(y>=1)y=0;
+    if(x<bu-1e-9||(Math.abs(x-bu)<=1e-9&&y<bv-1e-9)){bu=x;bv=y;}
+  }
+  return[bu,bv];
+}
+function toBasis(sx,sy,type,L){
+  if(type==='hex'){const v=sy/(L*0.8660254);return[(sx-v*L*0.5)/L,v];}
+  if(type==='rect')return[sx/L,sy/(L*1.6)];
+  return[sx/L,sy/L];
+}
+function makeF(R){
+  const FP=[];
+  for(let k=0;k<4;k++)FP.push({n:[Math.floor(R()*5)-2,Math.floor(R()*5)-2],ph:R()*6.2832,a:0.5+R()*0.5});
+  if(FP.every(f=>f.n[0]===0&&f.n[1]===0))FP[0].n=[1,0];
+  return FP;
+}
+function Fval(FP,u,v){let s=0,w=0;for(const f of FP){s+=f.a*Math.cos(6.2832*(f.n[0]*u+f.n[1]*v)+f.ph);w+=f.a;}return(s/w+1)/2;}
+
+// ---------- one guest: procedural sprite from a seed ----------
+function makeGuest(R){
+  const cvs=document.createElement('canvas');cvs.width=W;cvs.height=H;
+  const g=cvs.getContext('2d');
+  const P=(x,y,c)=>{if(x>=0&&y>=0&&x<W&&y<H){g.fillStyle=c;g.fillRect(x,y,1,1);}};
+  const skin=pick(R,SKIN),hair=pick(R,HAIR),hs=Math.floor(R()*3),hat=R()<0.3,sweater=R()<0.55;
+  const cx=17,cy=9.5,rx=6,ry=6.5;
+  const inHead=(x,y)=>{const dx=(x+0.5-cx)/rx,dy=(y+0.5-cy)/ry;return dx*dx+dy*dy<=1;};
+  // head
+  for(let y=2;y<=16;y++)for(let x=8;x<=25;x++)if(inHead(x,y)){
+    const capLine=hs===2?-ry*0.8:-ry*0.45;
+    P(x,y,(y+0.5-cy)<capLine?hair:skin);
+  }
+  if(hs===1)for(let y=9;y<=15;y++){P(8,y,hair);P(9,y,hair);P(24,y,hair);P(25,y,hair);}
+  // neck
+  for(let y=16;y<=17;y++)for(let x=14;x<=20;x++)P(x,y,skin);
+  // face
+  P(14,9,'#111');P(19,9,'#111');
+  P(11,12,'#f08080');P(22,12,'#f08080');
+  P(14,13,'#a0302a');P(15,14,'#a0302a');P(16,14,'#a0302a');P(17,14,'#a0302a');P(18,14,'#a0302a');P(19,13,'#a0302a');
+  // santa hat
+  if(hat){
+    const hw=[2,3,4,6];
+    for(let y=0;y<=3;y++)for(let x=17-hw[y];x<=16+hw[y];x++)P(x,y,'#c0152b');
+    for(let x=10;x<=24;x++)P(x,4,'#ffffff');
+    P(24,0,'#ffffff');P(25,0,'#ffffff');P(25,1,'#ffffff');
+  }
+  // torso + sleeves
+  const SL0=4,SL1=29,TX0=8,TX1=25;
+  if(sweater){
+    const knit=[randCol(R),randCol(R),randCol(R)];
+    let st=[];for(let i=0;i<26;i++)st.push(R()<0.5?1:0);
+    for(let y=18;y<=37;y++){
+      for(let i=0;i<26;i++){
+        const x=SL0+i,inTorso=x>=TX0&&x<=TX1;
+        if(!inTorso&&y>34)continue;
+        const ribbed=y===18||y>=36;
+        P(x,y,ribbed?knit[x%2]:knit[(st[i]+(y>>2))%3]);
+      }
+      st=st.map((_,i)=>st[(i+25)%26]^st[(i+1)%26]);
+    }
+  }else{
+    const group=pick(R,GROUPS),type=GEN[group].t,els=closure(GEN[group].g);
+    const FP=makeF(R),pal=[randCol(R),randCol(R),randCol(R),randCol(R)];
+    for(let y=18;y<=37;y++)for(let x=SL0;x<=SL1;x++){
+      if((x<=7||x>=26)&&y>34)continue;
+      const[bu,bv]=toBasis(x+0.5,y+0.5,type,8);
+      const[cu,cw]=canon(bu,bv,els);
+      P(x,y,pal[Math.min(pal.length-1,Math.floor(Fval(FP,cu,cw)*pal.length))]);
+    }
+    for(let y=18;y<=37;y++){P(16,y,'#202020');P(17,y,'#202020');if(y%4===1)P(17,y,'#eeeeee');}
+    g.__group=group;
+  }
+  // hands
+  for(let y=35;y<=37;y++){for(let x=4;x<=7;x++)P(x,y,skin);for(let x=26;x<=29;x++)P(x,y,skin);}
+  // waistband, the same width as the sweater hem so they line up column for column
+  const pants=[randCol(R),randCol(R),randCol(R)];
+  for(let y=38;y<=39;y++)for(let x=TX0;x<=TX1;x++)P(x,y,pants[2]);
+  let ps=[];for(let i=0;i<18;i++)ps.push(R()<0.5?1:0);
+  for(let y=40;y<=53;y++){
+    for(let i=0;i<18;i++){
+      const x=TX0+i;
+      if(y>=46&&(x===16||x===17))continue;
+      P(x,y,ps[i]?pants[0]:pants[1]);
+    }
+    ps=ps.map((_,i)=>ps[(i+17)%18]^(ps[i]|ps[(i+1)%18]));
+  }
+  for(let y=54;y<=57;y++){
+    for(let x=7;x<=15;x++)P(x,y,y===57?'#000':'#1a1a1a');
+    for(let x=18;x<=26;x++)P(x,y,y===57?'#000':'#1a1a1a');
+  }
+  return{cv:cvs,sweater,hat,group:sweater?null:g.__group,hs};
+}
+
+// ---------- party ----------
+let guests=[],seedStr='';
+function buildParty(s){
+  seedStr=s;
+  const base=hashStr(s);
+  const R=mulberry(base);
+  const count=10+Math.floor(R()*9);
+  guests=[];
+  for(let i=0;i<count;i++){
+    const gR=mulberry((base+Math.imul(i+1,7919))>>>0);
+    const z=R();
+    const x=40+((i+0.2+R()*0.6)/count)*880;
+    const info=makeGuest(gR);
+    guests.push({...info,z,x,phase:R()*6.28,idx:i+1,
+      f:1.1+2.1*z,feet:FLOOR+6+z*200});
+  }
+  guests.sort((a,b)=>a.z-b.z);
+  // ornaments on the tree, fixed per party seed
+  ornaments=[];
+  for(let k=0;k<22;k++){
+    const t=R();
+    ornaments.push({x:120+(R()-0.5)*(40+t*100)*0.9,y:160+t*200,c:pick(R,['#ff3333','#ffd34d','#3399ff','#ff66ff','#ffffff'])});
+  }
+  presents=[];
+  for(let k=0;k<4;k++)presents.push({x:30+k*42+R()*8,w:28+R()*18,h:18+R()*16,c:pick(R,['#c0152b','#1f77d0','#e8c200','#2e9e4f','#8a2be2']),r:pick(R,['#ffffff','#ffd34d','#ff66ff','#33ffcc'])});
+  seed.value=s;
+  selected=null;
+  document.getElementById('info').textContent='';
+}
+let ornaments=[],presents=[],selected=null;
+const seedEl=document.getElementById('seed');
+const randomSeed=()=>Math.random().toString(36).slice(2,8);
+seedEl.value=randomSeed();
+document.getElementById('go').onclick=()=>buildParty(seedEl.value||randomSeed());
+document.getElementById('rnd').onclick=()=>buildParty(randomSeed());
+const seed=seedEl;
+
+// ---------- scene ----------
+function tri(x,top,base,hw,col){ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x-hw,base);ctx.lineTo(x+hw,base);ctx.closePath();ctx.fill();}
+function drawScene(t){
+  ctx.imageSmoothingEnabled=false;
+  // wall
+  ctx.fillStyle='#2b0d16';ctx.fillRect(0,0,CWD,FLOOR);
+  for(let x=0;x<CWD;x+=48){ctx.fillStyle='#3d1622';ctx.fillRect(x,0,24,FLOOR);}
+  // banner
+  ctx.fillStyle='#ffd34d';ctx.font='bold 26px monospace';ctx.textAlign='center';
+  ctx.fillText('MERRY UGLY XMAS',CWD/2,118);
+  // garland with blinking bulbs
+  ctx.strokeStyle='#1d5e2a';ctx.lineWidth=3;ctx.beginPath();
+  for(let x=0;x<=CWD;x+=4){const y=30+Math.sin(x/CWD*Math.PI*4)*12;x===0?ctx.moveTo(x,y):ctx.lineTo(x,y);}
+  ctx.stroke();
+  const bulbs=['#ff3333','#33ff66','#ffdd33','#3399ff','#ff66ff'];
+  for(let k=0;k<32;k++){
+    const x=k*30+15,y=30+Math.sin(x/CWD*Math.PI*4)*12+6;
+    const on=(Math.floor(t*2)+k)%3!==0;
+    ctx.fillStyle=on?bulbs[(k+Math.floor(t*2))%5]:'#333';
+    ctx.beginPath();ctx.arc(x,y,4,0,6.283);ctx.fill();
+  }
+  // tree
+  tri(120,150,300,70,'#0b5a25');tri(120,200,340,95,'#0e6b2c');tri(120,250,375,120,'#11742f');
+  ctx.fillStyle='#5a3418';ctx.fillRect(112,375,16,10);
+  ctx.fillStyle='#ffd700';ctx.beginPath();
+  for(let i=0;i<10;i++){const r=i%2?4:10,a=-1.57+i*0.628;ctx.lineTo(120+Math.cos(a)*r,142+Math.sin(a)*r);}
+  ctx.closePath();ctx.fill();
+  for(const o of ornaments){ctx.fillStyle=o.c;ctx.fillRect(o.x,o.y,5,5);}
+  // table with punch bowl
+  ctx.fillStyle='#4a2612';ctx.fillRect(700,330,240,14);ctx.fillRect(710,344,10,36);ctx.fillRect(920,344,10,36);
+  ctx.fillStyle='#b0102a';ctx.beginPath();ctx.ellipse(820,318,42,12,0,0,6.283);ctx.fill();
+  ctx.fillStyle='#ff8aa0';ctx.beginPath();ctx.ellipse(820,316,34,7,0,0,6.283);ctx.fill();
+  ctx.fillStyle='#fff';ctx.fillRect(760,308,8,10);ctx.fillRect(880,308,8,10);
+  // floor
+  ctx.fillStyle='#5a331f';ctx.fillRect(0,FLOOR,CWD,CHT-FLOOR);
+  for(let y=FLOOR;y<CHT;y+=20){ctx.fillStyle='#46271a';ctx.fillRect(0,y,CWD,2);}
+  // presents
+  for(const p of presents){
+    const top=FLOOR+52-p.h;
+    ctx.fillStyle=p.c;ctx.fillRect(p.x,top,p.w,p.h);
+    ctx.fillStyle=p.r;ctx.fillRect(p.x+p.w/2-2,top,4,p.h);ctx.fillRect(p.x,top+p.h/2-2,p.w,4);
+  }
+  // falling snow
+  ctx.fillStyle='#ffffff';
+  for(let i=0;i<40;i++){
+    const x=(i*137+t*20*(1+i%3))%CWD,y=(i*53+t*30)%FLOOR;
+    ctx.fillRect(x,y,2,2);
+  }
+}
+function drawGuests(t){
+  for(const g of guests){
+    const f=g.f,feetY=g.feet;
+    const bob=Math.sin(t*2+g.phase)*0.6*f;
+    const sway=Math.sin(t*0.7+g.phase)*1.5*f;
+    const w=W*f,h=H*f;
+    const bx=g.x-w/2+sway,by=feetY-h+bob;
+    ctx.fillStyle='rgba(0,0,0,0.35)';ctx.beginPath();ctx.ellipse(g.x,feetY,14*f,3*f,0,0,6.283);ctx.fill();
+    ctx.drawImage(g.cv,bx,by,w,h);
+    g.bx=bx;g.by=by;g.bw=w;g.bh=h;
+  }
+}
+function draw(t){
+  drawScene(t);
+  drawGuests(t);
+  ctx.textAlign='left';
+  requestAnimationFrame(()=>{});
+}
+
+cv.addEventListener('click',e=>{
+  const r=cv.getBoundingClientRect();
+  const mx=(e.clientX-r.left)*cv.width/r.width,my=(e.clientY-r.top)*cv.height/r.height;
+  let hit=null;
+  for(const g of guests)if(mx>=g.bx&&mx<=g.bx+g.bw&&my>=g.by&&my<=g.by+g.bh)hit=g;
+  const el=document.getElementById('info');
+  if(!hit){el.textContent='';return;}
+  el.textContent=`guest ${hit.idx}: `+(hit.sweater?'wears a sweater':`shirt, wallpaper group ${hit.group}`)+` \u00b7 santa hat ${hit.hat?'yes':'no'} \u00b7 scale ${hit.f.toFixed(2)} \u00b7 party seed ${seedStr}`;
+});
+
+buildParty(seedEl.value);
+(function loop(){const t=performance.now()/1000;draw(t);requestAnimationFrame(loop);})();
+</script>
+</body></html>
