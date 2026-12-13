@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ugly5 sweater + exact-waist pants</title>
+<style>
+  body{margin:0;background:#000;color:#aaa;font-family:monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh}
+  canvas{image-rendering:pixelated;max-width:100vw;max-height:88vh;width:auto;height:auto}
+  #help{font-size:12px;margin-top:6px}
+</style>
+</head>
+<body>
+<canvas id="c" width="960" height="644"></canvas>
+<div id="help">1-4: knit colour &middot; q: pause &middot; s: reseed sweater &middot; d: reseed pants</div>
+<script>
+// Sweater: rule-90 CA knit rows, sampled at 2x horizontally so the sweater spans the middle 50% of the screen.
+// Pants: separate rule-30 CA with a blue palette, drawn directly below the sweater.
+// The waistband uses the exact same screen columns as the sweater's bottom rows (WAIST_L..WAIST_R).
+const CW = 12, CH = 14, COLS = 80, ROWS = 46;
+const SY = 23;            // first pants row (directly under sweater bottom row 22)
+const SCALE = 2;          // screen column x samples sweater column round(40 + (x-40)*2)
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+
+// Sweater bottom rows (y 19..22) are filled for original X in [24,55].
+// Mapped to screen columns via X = round(40 + (x-40)*2), that is screen x in [32,47].
+const WAIST_L = 32, WAIST_R = 47;
+
+const R = [90, 126, 150, 60, 110];
+const Q = [222, 250, 90, 126];
+const P = [231, 231, 255, 196, 217, 231, 22, 28];
+const S = [22, 28, 34, 196, 160, 28, 46, 196];
+
+const a = new Array(82).fill(0), b = new Array(82).fill(0);
+const c = new Array(82).fill(0), d = new Array(82).fill(0);
+const G = [];
+for (let y = 0; y < 24; y++) G.push(new Array(COLS).fill(0));
+
+let r = 90, q = 222, g = 0, s = 0, u = 0, paused = false;
+
+// pants CA state
+const PAL = [21, 27, 33, 39, 45, 51];
+const PCOL = new Array(82).fill(33);
+for (let k = 0; k < 82; k++) PCOL[k] = PAL[Math.floor(Math.random() * PAL.length)];
+let pa = new Array(82).fill(0);
+pa[40] = 1;
+const PH = [];
+for (let i = 0; i < ROWS - SY; i++) PH.push(new Array(82).fill(0));
+PH[0] = pa.slice();
+
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+
+function seedRandom() {
+  for (let i = 0; i < COLS; i++) {
+    a[i] = Math.random() < 0.5 ? 1 : 0;
+    b[i] = Math.random() < 1 / 14 ? 1 : 0;
+  }
+}
+function seedSierpinski() {
+  a.fill(0);
+  a[40] = 1;
+  r = 90;
+}
+function reseedPants() {
+  pa = new Array(82).fill(0);
+  pa[40] = 1;
+}
+
+function updateCell(k) {
+  const i = k + 1;
+  s = (s % 4) * 2 + (a[i] & 1);
+  a[k] = (r >> s) & 1;
+  c[k] = !a[k] ? 0 : c[k] ? c[k] : c[i] ? c[i] : (c[k - 1] ? c[k - 1] : pick(P));
+
+  u = (u % 4) * 2 + (b[i] & 1);
+  b[k] = (q >> u) & 1;
+  d[k] = !b[k] ? 0 : d[k] ? d[k] : d[i] ? d[i] : (d[k - 1] ? d[k - 1] : pick(S));
+
+  G[g % 14][k] = c[k] ? c[k] : 124;
+  G[14 + (g % 10)][k] = d[k] ? d[k] : 231;
+}
+
+// one rule-30 step of the pants CA, pushed into the history (top row = newest)
+function stepPants() {
+  const n = new Array(82).fill(0);
+  for (let k = 1; k <= 80; k++) n[k] = pa[k - 1] ^ (pa[k] | pa[k + 1]);
+  if (!n.some(v => v)) n[40] = 1;
+  pa = n;
+  PH.pop();
+  PH.unshift(pa.slice());
+}
+
+// sweater silhouette in original coordinates
+function inSweater(x, y) {
+  const dx = x < 40 ? 39 - x : x - 40;
+  return (y > 0 && y < 4 && dx >= 8 - y && dx < 12 + y * 3) ||
+         (y >= 4 && y < 9 && dx < 20 + (y - 4)) ||
+         (y >= 9 && y < 19 && ((dx < 16) || (dx >= 17 + (y - 9) && dx < 25 + (y - 9)))) ||
+         (y >= 19 && y < 23 && dx < 16);
+}
+
+// pants silhouette in screen coordinates.
+// Waistband (yy 0..1) spans exactly WAIST_L..WAIST_R, the same columns as the sweater's bottom rows.
+// Legs hang from inside that span, starting with a small crotch gap and tapering slowly.
+function inPants(x, y) {
+  const yy = y - SY;
+  if (yy < 0 || yy >= ROWS - SY) return false;
+  if (yy < 2) return x >= WAIST_L && x <= WAIST_R;
+  const dx = x < 40 ? 39 - x : x - 40;   // same centre convention as the sweater
+  const outer = 8 - Math.floor((yy - 2) / 10); // leg outer edge stays inside the waist
+  return x >= WAIST_L && x <= WAIST_R && dx >= 2 && dx < outer;
+}
+
+const base16 = [[0,0,0],[128,0,0],[0,128,0],[128,128,0],[0,0,128],[128,0,128],[0,128,128],[192,192,192],
+                [128,128,128],[255,0,0],[0,255,0],[255,255,0],[0,0,255],[255,0,255],[0,255,255],[255,255,255]];
+const LV = [0, 95, 135, 175, 215, 255];
+const cache = [];
+function css(n) {
+  if (cache[n]) return cache[n];
+  let rgb;
+  if (n < 16) rgb = base16[n];
+  else if (n < 232) { const m = n - 16; rgb = [LV[Math.floor(m / 36)], LV[Math.floor(m / 6) % 6], LV[m % 6]]; }
+  else { const v = 8 + 10 * (n - 232); rgb = [v, v, v]; }
+  return (cache[n] = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`);
+}
+
+function drawFrame() {
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      let v = 16;
+      if (y < SY) {
+        const X = Math.round(40 + (x - 40) * SCALE);
+        if (X >= 0 && X < COLS && inSweater(X, y)) {
+          v = y < 14 ? G[(g + y + 1) % 14][X] : G[14 + ((g + y - 13) % 10)][X];
+        }
+        v = v || 16;
+      } else if (inPants(x, y)) {
+        const yy = y - SY;
+        v = PH[yy][x + 1] ? PCOL[x + 1] : 17;
+      }
+      ctx.fillStyle = css(v);
+      ctx.fillRect(x * CW, y * CH, CW, CH);
+    }
+  }
+}
+
+function tick() {
+  if (paused) return;
+  for (let k = 1; k <= 80; k++) updateCell(k);
+  stepPants();
+  drawFrame();
+  if (Math.floor(Math.random() * 35) === 0) r = pick(R);
+  if (Math.floor(Math.random() * 25) === 0) {
+    q = pick(Q);
+    if (q > 200) for (let x = 0; x < COLS; x++) b[x] = Math.random() < 1 / 15 ? 1 : 0;
+  }
+  g++; s = 0; u = 0;
+}
+
+addEventListener('keydown', e => {
+  const k = e.key;
+  if (k >= '1' && k <= '4') q = Q[Number(k) - 1];
+  else if (k === 'q') paused = !paused;
+  else if (k === 's') seedSierpinski();
+  else if (k === 'd') reseedPants();
+});
+
+seedRandom();
+setInterval(tick, 120);
+</script>
+</body>
+</html>
