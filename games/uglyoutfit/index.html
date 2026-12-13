@@ -2,28 +2,25 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>ugly5 sweater + exact-waist pants</title>
+<title>ugly4 christmas sweater + pants + wallpaper shirt</title>
 <style>
   body{margin:0;background:#000;color:#aaa;font-family:monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh}
-  canvas{image-rendering:pixelated;max-width:100vw;max-height:88vh;width:auto;height:auto}
+  canvas{image-rendering:pixelated;max-width:100vw;max-height:78vh;width:auto;height:auto}
   #help{font-size:12px;margin-top:6px}
+  #ctl{font-size:12px;margin-top:6px}
+  input,select,button{background:#111;color:#ccc;border:1px solid #444;font-family:monospace;font-size:12px}
 </style>
 </head>
 <body>
-<canvas id="c" width="960" height="644"></canvas>
-<div id="help">1-4: knit colour &middot; q: pause &middot; s: reseed sweater &middot; d: reseed pants</div>
+<canvas id="c" width="960" height="616"></canvas>
+<div id="help">x: sweater on/off &middot; 1-4: knit colour &middot; q: pause &middot; s: reseed sweater &middot; d: reseed pants &middot; g: next wallpaper group &middot; p: random palette</div>
+<div id="ctl">group <select id="grp"></select> palette <input id="pal" size="44" placeholder="#ff0000, #00ff00, #0000ff, ..."> <button id="apply">apply</button></div>
 <script>
-// Sweater: rule-90 CA knit rows, sampled at 2x horizontally so the sweater spans the middle 50% of the screen.
-// Pants: separate rule-30 CA with a blue palette, drawn directly below the sweater.
-// The waistband uses the exact same screen columns as the sweater's bottom rows (WAIST_L..WAIST_R).
-const CW = 12, CH = 14, COLS = 80, ROWS = 46;
-const SY = 23;            // first pants row (directly under sweater bottom row 22)
-const SCALE = 2;          // screen column x samples sweater column round(40 + (x-40)*2)
+// Sweater: the ugly4 rule-90 knit code, unchanged from the LXL page.
+const CW = 12, CH = 14, COLS = 80, ROWS = 44;
+const SY = 23;            // first pants row (directly under sweater row 22)
+const SCALE = 1.25;       // horizontal shrink factor
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
-
-// Sweater bottom rows (y 19..22) are filled for original X in [24,55].
-// Mapped to screen columns via X = round(40 + (x-40)*2), that is screen x in [32,47].
-const WAIST_L = 32, WAIST_R = 47;
 
 const R = [90, 126, 150, 60, 110];
 const Q = [222, 250, 90, 126];
@@ -35,9 +32,11 @@ const c = new Array(82).fill(0), d = new Array(82).fill(0);
 const G = [];
 for (let y = 0; y < 24; y++) G.push(new Array(COLS).fill(0));
 
-let r = 90, q = 222, g = 0, s = 0, u = 0, paused = false;
+let r = 90, q = 222, g = 0, s = 0, u = 0, paused = false, worn = false;
 
-// pants CA state
+const ri = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
+
+// pants CA state (rule 30, one row per pants row, newest on top)
 const PAL = [21, 27, 33, 39, 45, 51];
 const PCOL = new Array(82).fill(33);
 for (let k = 0; k < 82; k++) PCOL[k] = PAL[Math.floor(Math.random() * PAL.length)];
@@ -79,7 +78,6 @@ function updateCell(k) {
   G[14 + (g % 10)][k] = d[k] ? d[k] : 231;
 }
 
-// one rule-30 step of the pants CA, pushed into the history (top row = newest)
 function stepPants() {
   const n = new Array(82).fill(0);
   for (let k = 1; k <= 80; k++) n[k] = pa[k - 1] ^ (pa[k] | pa[k + 1]);
@@ -89,7 +87,7 @@ function stepPants() {
   PH.unshift(pa.slice());
 }
 
-// sweater silhouette in original coordinates
+// sweater silhouette, in original (unscaled) coordinates X
 function inSweater(x, y) {
   const dx = x < 40 ? 39 - x : x - 40;
   return (y > 0 && y < 4 && dx >= 8 - y && dx < 12 + y * 3) ||
@@ -98,16 +96,22 @@ function inSweater(x, y) {
          (y >= 19 && y < 23 && dx < 16);
 }
 
-// pants silhouette in screen coordinates.
-// Waistband (yy 0..1) spans exactly WAIST_L..WAIST_R, the same columns as the sweater's bottom rows.
-// Legs hang from inside that span, starting with a small crotch gap and tapering slowly.
+// The waistband uses the exact same predicate as the sweater's bottom row (row 22),
+// mapped through the same horizontal scale, so the two outlines match column for column.
+function waistHas(x) {
+  return inSweater(Math.round(40 + (x - 40) * SCALE), SY - 1);
+}
+let HW = 0;
+for (let x = 0; x < COLS; x++) if (waistHas(x)) HW = Math.max(HW, Math.abs(x - 40));
+
+// pants: 2 waistband rows matching the sweater bottom, then two legs that taper slightly
 function inPants(x, y) {
   const yy = y - SY;
   if (yy < 0 || yy >= ROWS - SY) return false;
-  if (yy < 2) return x >= WAIST_L && x <= WAIST_R;
-  const dx = x < 40 ? 39 - x : x - 40;   // same centre convention as the sweater
-  const outer = 8 - Math.floor((yy - 2) / 10); // leg outer edge stays inside the waist
-  return x >= WAIST_L && x <= WAIST_R && dx >= 2 && dx < outer;
+  if (yy < 2) return waistHas(x);
+  const dx = x < 40 ? 39 - x : x - 40;
+  const lim = HW - Math.floor((yy - 2) / 4);
+  return dx >= 2 && dx <= lim;
 }
 
 const base16 = [[0,0,0],[128,0,0],[0,128,0],[128,128,0],[0,0,128],[128,0,128],[0,128,128],[192,192,192],
@@ -123,21 +127,146 @@ function css(n) {
   return (cache[n] = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`);
 }
 
+// ---------- wallpaper-group shirt ----------
+// Each group is a set of generators (linear part A, translation t in twelfths of a lattice cell)
+// in lattice coordinates. The closure of the generators gives the full group; a point's colour
+// depends only on its canonical orbit representative, so the pattern is invariant under the group.
+const I = [1,0,0,1], N = [-1,0,0,-1], MX = [1,0,0,-1], MY = [-1,0,0,1];
+const R4 = [0,-1,1,0], SW = [0,1,1,0];
+const R6 = [0,-1,1,1], R3 = [-1,-1,1,0], MH = [1,1,0,-1];
+const GEN = {
+  p1:   {t:'sq',   g:[]},
+  p2:   {t:'sq',   g:[[N,[0,0]]]},
+  pm:   {t:'rect', g:[[MX,[0,0]]]},
+  pg:   {t:'rect', g:[[MX,[6,0]]]},
+  cm:   {t:'rect', g:[[MX,[0,0]],[I,[6,6]]]},
+  pmm:  {t:'rect', g:[[MX,[0,0]],[MY,[0,0]]]},
+  pmg:  {t:'rect', g:[[MX,[0,0]],[MY,[0,6]]]},
+  pgg:  {t:'rect', g:[[MX,[6,0]],[MY,[0,6]]]},
+  cmm:  {t:'rect', g:[[MX,[0,0]],[MY,[0,0]],[I,[6,6]]]},
+  p4:   {t:'sq',   g:[[R4,[0,0]]]},
+  p4m:  {t:'sq',   g:[[R4,[0,0]],[SW,[0,0]]]},
+  p4g:  {t:'sq',   g:[[R4,[0,0]],[SW,[6,6]]]},
+  p3:   {t:'hex',  g:[[R3,[0,0]]]},
+  p3m1: {t:'hex',  g:[[R3,[0,0]],[MH,[0,0]]]},
+  p31m: {t:'hex',  g:[[R3,[0,0]],[MH,[8,8]]]},
+  p6:   {t:'hex',  g:[[R6,[0,0]]]},
+  p6m:  {t:'hex',  g:[[R6,[0,0]],[MH,[0,0]]]}
+};
+const GROUPS = Object.keys(GEN);
+
+const mod12 = x => ((x % 12) + 12) % 12;
+function mul(A, B) {
+  return [A[0]*B[0] + A[1]*B[2], A[0]*B[1] + A[1]*B[3], A[2]*B[0] + A[3]*B[2], A[2]*B[1] + A[3]*B[3]];
+}
+// g after h
+function compose(g, h) {
+  const A = mul(g.A, h.A);
+  const tx = g.A[0]*h.t[0] + g.A[1]*h.t[1] + g.t[0];
+  const ty = g.A[2]*h.t[0] + g.A[3]*h.t[1] + g.t[1];
+  return {A, t:[mod12(tx), mod12(ty)]};
+}
+function closure(gens) {
+  const key = e => e.A.join(',') + '|' + e.t.join(',');
+  const id = {A: I, t: [0, 0]};
+  const seen = new Map([[key(id), id]]);
+  const queue = [id];
+  while (queue.length) {
+    const e = queue.shift();
+    for (const [A, t] of gens) {
+      const n = compose({A, t}, e);
+      const k = key(n);
+      if (!seen.has(k)) { seen.set(k, n); queue.push(n); }
+    }
+  }
+  return [...seen.values()];
+}
+
+// lexicographically smallest orbit point in the unit lattice cell
+function canon(u, v, els) {
+  let bu = Infinity, bv = Infinity;
+  for (const e of els) {
+    let x = e.A[0]*u + e.A[1]*v + e.t[0]/12;
+    let y = e.A[2]*u + e.A[3]*v + e.t[1]/12;
+    x = x - Math.floor(x); x = Math.round(x*1e6)/1e6; if (x >= 1) x = 0;
+    y = y - Math.floor(y); y = Math.round(y*1e6)/1e6; if (y >= 1) y = 0;
+    if (x < bu - 1e-9 || (Math.abs(x - bu) <= 1e-9 && y < bv - 1e-9)) { bu = x; bv = y; }
+  }
+  return [bu, bv];
+}
+
+// smooth random function of the canonical point, so colour regions are blobs
+let FP = [];
+function makeF() {
+  FP = [];
+  for (let k = 0; k < 4; k++) FP.push({n:[ri(-2,2), ri(-2,2)], ph: Math.random()*6.2832, a: 0.5 + Math.random()*0.5});
+  if (FP.every(f => f.n[0] === 0 && f.n[1] === 0)) FP[0].n = [1, 0];
+}
+function Fval(u, v) {
+  let s2 = 0, w = 0;
+  for (const f of FP) { s2 += f.a * Math.cos(6.2832*(f.n[0]*u + f.n[1]*v) + f.ph); w += f.a; }
+  return (s2 / w + 1) / 2;
+}
+
+const TYPE_LATTICE = {sq:'sq', rect:'rect', hex:'hex'};
+const LSIZE = 64;
+function toBasis(sx, sy, type) {
+  if (type === 'hex') { const v = sy / (LSIZE*0.8660254); return [(sx - v*LSIZE*0.5)/LSIZE, v]; }
+  if (type === 'rect') return [sx / LSIZE, sy / (LSIZE*1.6)];
+  return [sx / LSIZE, sy / LSIZE];
+}
+
+let PALC = [], SHIRT = [];
+function randomPalette() {
+  const out = [];
+  for (let i = 0; i < 5; i++) out.push(`rgb(${ri(0,255)},${ri(0,255)},${ri(0,255)})`);
+  return out;
+}
+function parsePal(str) {
+  const m = [...str.matchAll(/#?([0-9a-f]{6})\b/gi)];
+  if (m.length < 2) return null;
+  return m.map(x => { const n = parseInt(x[1], 16); return `rgb(${n>>16},${(n>>8)&255},${n&255})`; });
+}
+
+function buildShirt() {
+  const spec = GEN[GROUP];
+  const els = closure(spec.g);
+  makeF();
+  SHIRT = [];
+  for (let y = 0; y < SY; y++) {
+    const row = new Array(COLS).fill(null);
+    for (let x = 0; x < COLS; x++) {
+      const X = Math.round(40 + (x - 40) * SCALE);
+      if (!inSweater(X, y)) continue;
+      if (x === 39 || x === 40) { row[x] = (x === 40 && y % 3 === 1) ? '#eeeeee' : '#202020'; continue; }
+      const [bu, bv] = toBasis((x + 0.5) * CW, (y + 0.5) * CH, TYPE_LATTICE[spec.t]);
+      const [cu, cvv] = canon(bu, bv, els);
+      const n = PALC.length;
+      row[x] = PALC[Math.min(n - 1, Math.floor(Fval(cu, cvv) * n))];
+    }
+    SHIRT.push(row);
+  }
+}
+
 function drawFrame() {
   for (let y = 0; y < ROWS; y++) {
     for (let x = 0; x < COLS; x++) {
-      let v = 16;
+      const X = Math.round(40 + (x - 40) * SCALE);
+      let fill;
       if (y < SY) {
-        const X = Math.round(40 + (x - 40) * SCALE);
-        if (X >= 0 && X < COLS && inSweater(X, y)) {
-          v = y < 14 ? G[(g + y + 1) % 14][X] : G[14 + ((g + y - 13) % 10)][X];
-        }
-        v = v || 16;
+        if (inSweater(X, y)) {
+          if (worn) {
+            let v = y < 14 ? G[(g + y + 1) % 14][x] : G[14 + ((g + y - 13) % 10)][x];
+            fill = css(v || 16);
+          } else {
+            fill = SHIRT[y][x] || '#000';
+          }
+        } else fill = css(16);
       } else if (inPants(x, y)) {
         const yy = y - SY;
-        v = PH[yy][x + 1] ? PCOL[x + 1] : 17;
-      }
-      ctx.fillStyle = css(v);
+        fill = css(PH[yy][x + 1] ? PCOL[x + 1] : 17);
+      } else fill = css(16);
+      ctx.fillStyle = fill;
       ctx.fillRect(x * CW, y * CH, CW, CH);
     }
   }
@@ -156,14 +285,34 @@ function tick() {
   g++; s = 0; u = 0;
 }
 
+let GROUP = 'p4m';
+const sel = document.getElementById('grp');
+GROUPS.forEach(n => { const o = document.createElement('option'); o.value = o.textContent = n; sel.appendChild(o); });
+sel.value = GROUP;
+sel.onchange = () => { GROUP = sel.value; buildShirt(); };
+document.getElementById('apply').onclick = () => {
+  const p = parsePal(document.getElementById('pal').value);
+  if (p) PALC = p;
+  buildShirt();
+};
+
 addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   const k = e.key;
-  if (k >= '1' && k <= '4') q = Q[Number(k) - 1];
+  if (k === 'x') worn = !worn;
+  else if (k >= '1' && k <= '4') q = Q[Number(k) - 1];
   else if (k === 'q') paused = !paused;
   else if (k === 's') seedSierpinski();
   else if (k === 'd') reseedPants();
+  else if (k === 'g') {
+    GROUP = GROUPS[(GROUPS.indexOf(GROUP) + 1) % GROUPS.length];
+    sel.value = GROUP;
+    buildShirt();
+  } else if (k === 'p') { PALC = randomPalette(); buildShirt(); }
 });
 
+PALC = randomPalette();
+buildShirt();
 seedRandom();
 setInterval(tick, 120);
 </script>
