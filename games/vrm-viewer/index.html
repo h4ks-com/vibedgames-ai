@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VRM Viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1a22; font-family: sans-serif; color: #eee; }
+  #ui { position: fixed; top: 10px; left: 10px; right: 10px; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  #ui input { flex: 1 1 320px; padding: 6px 8px; background: #2a2a36; color: #eee; border: 1px solid #444; border-radius: 4px; }
+  #ui button { padding: 6px 12px; background: #4b5ef0; color: #fff; border: 0; border-radius: 4px; cursor: pointer; }
+  #status { position: fixed; bottom: 10px; left: 10px; z-index: 2; background: rgba(0,0,0,0.5); padding: 4px 8px; border-radius: 4px; font-size: 13px; }
+  #drop { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(75,94,240,0.3); z-index: 3; font-size: 24px; pointer-events: none; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <input id="url" type="text" placeholder="Paste a .vrm link (or use ?url=...)" />
+  <button id="load">Load</button>
+</div>
+<div id="status">Waiting for a VRM link</div>
+<div id="drop">Drop .vrm file to view</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.0/examples/jsm/",
+    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3/lib/three-vrm.module.min.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+const statusEl = document.getElementById('status');
+const urlInput = document.getElementById('url');
+const dropEl = document.getElementById('drop');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio);
+document.body.appendChild(renderer.domElement);
+
+const camera = new THREE.PerspectiveCamera(30, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.set(0, 1.2, 4);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.screenSpacePanning = true;
+controls.target.set(0, 1.0, 0);
+controls.update();
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1a22);
+
+const light = new THREE.DirectionalLight(0xffffff, Math.PI);
+light.position.set(1, 1, 1).normalize();
+scene.add(light);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+
+const grid = new THREE.GridHelper(10, 20, 0x444455, 0x2a2a36);
+scene.add(grid);
+
+let currentVrm = null;
+let currentObjectUrl = null;
+
+const loader = new GLTFLoader();
+loader.crossOrigin = 'anonymous';
+loader.register((parser) => new VRMLoaderPlugin(parser));
+
+function setStatus(msg) { statusEl.textContent = msg; }
+
+function loadVRM(source, label) {
+  setStatus('Loading ' + label + ' ...');
+  loader.load(
+    source,
+    (gltf) => {
+      const vrm = gltf.userData.vrm;
+      if (!vrm) {
+        setStatus('File loaded but it is not a VRM model');
+        return;
+      }
+      if (currentVrm) {
+        scene.remove(currentVrm.scene);
+        VRMUtils.deepDispose(currentVrm.scene);
+      }
+      VRMUtils.removeUnnecessaryVertices(gltf.scene);
+      VRMUtils.combineSkeletons(gltf.scene);
+      vrm.scene.traverse((obj) => { obj.frustumCulled = false; });
+      VRMUtils.rotateVRM0(vrm);
+      scene.add(vrm.scene);
+      currentVrm = vrm;
+      controls.target.set(0, 1.0, 0);
+      controls.update();
+      setStatus('Showing ' + label);
+    },
+    (progress) => {
+      if (progress.total) setStatus('Loading ' + label + ' ' + Math.round(100 * progress.loaded / progress.total) + '%');
+    },
+    (err) => {
+      console.error(err);
+      setStatus('Failed to load: ' + (err && err.message ? err.message : 'unknown error'));
+    }
+  );
+}
+
+function loadFromUrl(u) {
+  u = (u || '').trim();
+  if (!u) return;
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  const newParams = new URLSearchParams(window.location.search);
+  newParams.set('url', u);
+  history.replaceState(null, '', window.location.pathname + '?' + newParams.toString());
+  urlInput.value = u;
+  loadVRM(u, u.split('/').pop().split('?')[0] || 'model.vrm');
+}
+
+document.getElementById('load').addEventListener('click', () => loadFromUrl(urlInput.value));
+urlInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') loadFromUrl(urlInput.value); });
+
+// Drag and drop a local .vrm file
+window.addEventListener('dragover', (e) => { e.preventDefault(); dropEl.style.display = 'flex'; });
+window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) dropEl.style.display = 'none'; });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropEl.style.display = 'none';
+  const file = e.dataTransfer.files[0];
+  if (!file) return;
+  if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
+  currentObjectUrl = URL.createObjectURL(file);
+  loadVRM(currentObjectUrl, file.name);
+});
+
+// Read ?url= from the query string
+const params = new URLSearchParams(window.location.search);
+const initial = params.get('url');
+if (initial) {
+  urlInput.value = initial;
+  loadFromUrl(initial);
+}
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  if (currentVrm) currentVrm.update(dt);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
