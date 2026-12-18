@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hex GA 4x4</title>
+<style>
+body{font-family:monospace;background:#111;color:#ddd;margin:0;padding:8px;transition:background .3s}
+body.xmas{background:repeating-linear-gradient(90deg,#8b0000 0 28px,#0b5d1e 28px 56px)}
+h1{font-size:18px;margin:4px 0}
+#controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;background:rgba(0,0,0,.7);padding:6px;border-radius:4px}
+#controls label{font-size:12px;white-space:nowrap}
+button,select,input{font-family:monospace;font-size:12px}
+input[type=range]{width:110px}
+#grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;max-width:960px}
+.cell{background:#1b1b1b;padding:4px;border:2px solid #333;border-radius:3px}
+.cell.best{border-color:gold;box-shadow:0 0 8px gold}
+canvas{width:100%;height:auto;display:block;background:#000}
+.info{font-size:10px;color:#aaa;margin-top:2px;word-break:break-all}
+#status{font-size:12px;margin:6px 0;color:#9f9}
+#bestRule{width:100%;max-width:960px;height:52px;font-size:10px;background:#000;color:#ccc;border:1px solid #333}
+.sw{width:26px;height:20px;padding:0;border:0}
+</style></head>
+<body>
+<h1 id="title">Hex GA 4x4 (64-symbol cells)</h1>
+<div id="controls">
+  <button id="play">Pause</button>
+  <button id="step">Step</button>
+  <button id="evo">Evolve now</button>
+  <button id="reset">Reset</button>
+  <label>speed <input type="range" id="speed" min="1" max="30" value="8"><span id="speedV">8</span>/s</label>
+  <label>evolve every <input type="number" id="evoInt" value="60" min="5" max="1000" style="width:60px"> steps</label>
+  <label>mutation <input type="range" id="mut" min="0" max="30" value="4"><span id="mutV">4</span>%</label>
+  <label>wildcard <select id="wild">
+    <option value="random">random</option>
+    <option value="fixed">fixed</option>
+    <option value="alt">alternate a/-</option>
+  </select></label>
+  <label>fixed symbol <input id="fixed" value="a" maxlength="1" style="width:28px"></label>
+  <label>palette <select id="pal">
+    <option value="spectrum">spectrum</option>
+    <option value="ocean">ocean</option>
+    <option value="ember">ember</option>
+    <option value="mono">mono</option>
+    <option value="custom">custom</option>
+  </select></label>
+  <label>c1 <input type="color" id="c1" class="sw" value="#2b0a3d"></label>
+  <label>c2 <input type="color" id="c2" class="sw" value="#1ab26b"></label>
+  <label>c3 <input type="color" id="c3" class="sw" value="#ffd700"></label>
+  <label><input type="checkbox" id="xmas"> Christmas mode</label>
+</div>
+<div id="status"></div>
+<div id="grid"></div>
+<div class="info" style="margin-top:8px">best ruleset (64 chars, index i = output for input i):</div>
+<textarea id="bestRule" readonly></textarea>
+
+<script>
+const ALPHA='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-';
+const N=64, R=4, WINDOW=30, SQ3=Math.sqrt(3);
+
+// ---- hex geometry (axial coords, radius 4 => 61 cells) ----
+const coords=[];
+for(let q=-R;q<=R;q++)for(let r=-R;r<=R;r++) if(Math.abs(q+r)<=R) coords.push([q,r]);
+const NC=coords.length;
+const idxMap=new Map(); coords.forEach(([q,r],i)=>idxMap.set(q+','+r,i));
+const DIRS=[[1,0],[-1,0],[0,1],[0,-1],[1,-1],[-1,1]];
+const NB=coords.map(([q,r])=>DIRS.map(([dq,dr])=>{const j=idxMap.get((q+dq)+','+(r+dr));return j===undefined?-1:j;}));
+const UNIT=coords.map(([q,r])=>[SQ3*(q+r/2), 1.5*r]); // pointy-top, hex radius 1
+const minX=Math.min(...UNIT.map(p=>p[0])), maxX=Math.max(...UNIT.map(p=>p[0]));
+const minY=Math.min(...UNIT.map(p=>p[1])), maxY=Math.max(...UNIT.map(p=>p[1]));
+
+// ---- palettes ----
+const PRESETS={
+  spectrum:['#2b0a3d','#1e6091','#1ab26b','#f4d35e','#ee6055'],
+  ocean:['#03045e','#0077b6','#00b4d8','#90e0ef','#caf0f8'],
+  ember:['#000000','#6a040f','#d00000','#ffba08','#fffbe6'],
+  mono:['#000000','#ffffff']
+};
+const SWEATER_COLS=['#c8102e','#0b6e2f','#ffd700','#ffffff','#ff1f8e','#00c2c7','#ff7f00','#5a2d0c'];
+const SWEATER=Array.from({length:N},(_,i)=>SWEATER_COLS[((i%8)+Math.floor(i/8))%8]); // knit diagonal stripes
+
+function hex2rgb(h){return [1,3,5].map(i=>parseInt(h.substr(i,2),16));}
+function interp(stops){
+  const out=[];
+  for(let i=0;i<N;i++){
+    const t=i/(N-1)*(stops.length-1);
+    const k=Math.min(stops.length-2,Math.floor(t)), f=t-k;
+    const a=hex2rgb(stops[k]), b=hex2rgb(stops[k+1]);
+    out.push('rgb('+[0,1,2].map(j=>Math.round(a[j]+(b[j]-a[j])*f)).join(',')+')');
+  }
+  return out;
+}
+const $=id=>document.getElementById(id);
+function currentPalette(){
+  if($('xmas').checked) return SWEATER;
+  const p=$('pal').value;
+  if(p==='custom') return interp([$('c1').value,$('c2').value,$('c3').value]);
+  return interp(PRESETS[p]);
+}
+
+// ---- rules & boards ----
+const randInt=n=>Math.floor(Math.random()*n);
+function randRule(){const r=new Uint8Array(N);for(let i=0;i<N;i++)r[i]=randInt(N);return r;}
+function randCells(){const c=new Uint8Array(NC);for(let i=0;i<NC;i++)c[i]=randInt(N);return c;}
+function rs(rule){return Array.from(rule,v=>ALPHA[v]).join('');}
+function parseRule(str){
+  if(str.length!==N) return null;
+  const r=new Uint8Array(N);
+  for(let i=0;i<N;i++){const k=ALPHA.indexOf(str[i]); if(k<0) return null; r[i]=k;}
+  return r;
+}
+function newBoard(rule,cells){return {rule:rule||randRule(),cells:cells||randCells(),hEnt:[],hChg:[],fit:0};}
+
+let boards=[], gen=0, stepCount=0, stepsSinceEvo=0, playing=true, timer=null;
+const cards=[], canvases=[], infos=[];
+
+function push(arr,v){arr.push(v); if(arr.length>WINDOW) arr.shift();}
+const avg=a=>a.length?a.reduce((s,x)=>s+x,0)/a.length:0;
+
+function wildFor(){
+  const m=$('wild').value;
+  if(m==='random') return randInt(N);
+  if(m==='fixed'){const k=ALPHA.indexOf(($('fixed').value||'a')[0]); return k<0?0:k;}
+  return stepCount%2===0?0:63; // 'a' and '-'
+}
+
+function stepBoard(b,w){
+  const c=b.cells, nx=new Uint8Array(NC), rule=b.rule;
+  let changed=0;
+  for(let i=0;i<NC;i++){
+    let s=c[i]+w;
+    const nb=NB[i];
+    for(let k=0;k<6;k++){const j=nb[k]; if(j>=0) s+=c[j];}
+    const v=rule[s%N];
+    nx[i]=v; if(v!==c[i]) changed++;
+  }
+  b.cells=nx;
+  const hist=new Uint32Array(N);
+  for(let i=0;i<NC;i++) hist[nx[i]]++;
+  let H=0;
+  for(let k=0;k<N;k++) if(hist[k]){const p=hist[k]/NC; H-=p*Math.log(p);}
+  push(b.hEnt,H/Math.log(N));
+  push(b.hChg,changed/NC);
+  b.fit=0.5*avg(b.hEnt)+0.5*avg(b.hChg);
+}
+
+function bestIndex(){
+  let bi=0; for(let i=1;i<boards.length;i++) if(boards[i].fit>boards[bi].fit) bi=i;
+  return bi;
+}
+
+function evolve(){
+  const order=boards.map((_,i)=>i).sort((a,b)=>boards[b].fit-boards[a].fit);
+  const top=order.slice(0,8).map(i=>boards[i]);
+  const next=order.slice(0,4).map(i=>boards[i]); // elites unchanged
+  const mr=(+$('mut').value)/100;
+  for(let k=4;k<16;k++){
+    const ia=randInt(8); let ib; do{ib=randInt(8);}while(ib===ia);
+    const pa=top[ia], pb=top[ib];
+    const rule=new Uint8Array(N);
+    for(let i=0;i<N;i++){
+      let v=Math.random()<0.5?pa.rule[i]:pb.rule[i];
+      if(Math.random()<mr) v=randInt(N);
+      rule[i]=v;
+    }
+    const par=Math.random()<0.5?pa:pb;
+    const cells=Uint8Array.from(par.cells);
+    for(let i=0;i<NC;i++) if(Math.random()<0.03) cells[i]=randInt(N);
+    next.push(newBoard(rule,cells));
+  }
+  boards=next; gen++;
+}
+
+function tick(){
+  const w=wildFor();
+  boards.forEach(b=>stepBoard(b,w));
+  stepCount++; stepsSinceEvo++;
+  let interval=parseInt($('evoInt').value)||60;
+  if(stepsSinceEvo>=interval){evolve(); stepsSinceEvo=0;}
+  draw(); updateInfo();
+}
+
+// ---- rendering ----
+const W=240, H=210, PAD=0.97;
+const scale=Math.min(W/((maxX-minX)+SQ3), H/((maxY-minY)+2))*PAD;
+const ox=W/2-((minX+maxX)/2)*scale, oy=H/2-((minY+maxY)/2)*scale;
+const SCREEN=UNIT.map(([x,y])=>[ox+x*scale, oy+y*scale]);
+const HEXPTS=[0,1,2,3,4,5].map(k=>[Math.cos(Math.PI/180*(60*k+30))*scale, Math.sin(Math.PI/180*(60*k+30))*scale]);
+
+function drawBoard(i){
+  const ctx=canvases[i].getContext('2d'), b=boards[i], pal=PAL;
+  ctx.fillStyle='#000'; ctx.fillRect(0,0,W,H);
+  ctx.lineWidth=0.6; ctx.strokeStyle='#000';
+  for(let c=0;c<NC;c++){
+    const [cx,cy]=SCREEN[c];
+    ctx.beginPath();
+    for(let k=0;k<6;k++){const x=cx+HEXPTS[k][0], y=cy+HEXPTS[k][1]; k?ctx.lineTo(x,y):ctx.moveTo(x,y);}
+    ctx.closePath();
+    ctx.fillStyle=pal[b.cells[c]]; ctx.fill(); ctx.stroke();
+  }
+}
+let PAL=currentPalette();
+function draw(){for(let i=0;i<16;i++) drawBoard(i);}
+
+function updateInfo(){
+  const bi=bestIndex();
+  boards.forEach((b,i)=>{
+    const ent=avg(b.hEnt), chg=avg(b.hChg);
+    infos[i].textContent=`#${i} fit ${b.fit.toFixed(3)} ent ${ent.toFixed(2)} chg ${chg.toFixed(2)} ${rs(b.rule).slice(0,10)}...`;
+    cards[i].classList.toggle('best', i===bi);
+  });
+  $('bestRule').value=rs(boards[bi].rule);
+  $('status').textContent=`gen ${gen} | step ${stepCount} | next evolve in ${Math.max(0,(parseInt($('evoInt').value)||60)-stepsSinceEvo)} | best #${bi} fit ${boards[bi].fit.toFixed(3)} | ${playing?'running':'paused'}`;
+}
+
+// ---- build UI ----
+const gridEl=$('grid');
+for(let i=0;i<16;i++){
+  const card=document.createElement('div'); card.className='cell';
+  const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
+  const inf=document.createElement('div'); inf.className='info';
+  card.append(cv,inf); gridEl.appendChild(card);
+  cards.push(card); canvases.push(cv); infos.push(inf);
+}
+
+function reset(){
+  boards=Array.from({length:16},()=>newBoard());
+  gen=0; stepCount=0; stepsSinceEvo=0;
+  draw(); updateInfo();
+}
+
+function startTimer(){
+  clearInterval(timer);
+  if(playing) timer=setInterval(tick, 1000/(+$('speed').value));
+}
+
+$('play').onclick=()=>{playing=!playing; $('play').textContent=playing?'Pause':'Play'; startTimer(); updateInfo();};
+$('step').onclick=()=>{tick();};
+$('evo').onclick=()=>{evolve(); stepsSinceEvo=0; draw(); updateInfo();};
+$('reset').onclick=reset;
+$('speed').oninput=()=>{$('speedV').textContent=$('speed').value; startTimer();};
+$('mut').oninput=()=>{$('mutV').textContent=$('mut').value;};
+$('pal').onchange=()=>{PAL=currentPalette(); draw();};
+['c1','c2','c3'].forEach(id=>$(id).oninput=()=>{PAL=currentPalette(); draw();});
+$('xmas').onchange=()=>{
+  const on=$('xmas').checked;
+  document.body.classList.toggle('xmas',on);
+  $('title').textContent=on?'Ugly Sweater GA 4x4 🎄':'Hex GA 4x4 (64-symbol cells)';
+  $('pal').disabled=on;
+  PAL=currentPalette(); draw();
+};
+
+reset();
+startTimer();
+</script>
+</body></html>
