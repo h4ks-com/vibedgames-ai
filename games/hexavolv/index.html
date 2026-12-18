@@ -1,0 +1,223 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>hanb GA hex boards 4x4</title>
+<style>
+body{background:#111;color:#ddd;font-family:monospace;margin:8px}
+#ctrl{margin-bottom:8px;font-size:13px}
+#ctrl button,#ctrl select,#ctrl input{margin-right:6px;font-family:monospace}
+#info{font-size:13px;margin-bottom:8px;color:#9cf}
+#grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.card{background:#1b1b1b;border:2px solid #333;padding:4px;border-radius:4px}
+.card.best{border-color:#fc0}
+canvas{width:100%;height:auto;display:block;background:#0b0b0b}
+.meta{font-size:11px;color:#bbb}
+.rule{font-size:9px;word-break:break-all;color:#777;line-height:1.2}
+</style></head>
+<body>
+<div id="ctrl">
+<button id="play">Pause</button>
+<button id="stepb">Step</button>
+<button id="evo">Evolve now</button>
+<button id="reset">Reset all</button>
+wildcard <select id="wmode">
+  <option value="random">random</option>
+  <option value="fixed">fixed</option>
+  <option value="alt">alternate a/-</option>
+</select>
+fixed sym <input id="wsym" value="a" size="2" maxlength="1">
+speed <input id="speed" type="range" min="1" max="30" value="8">
+evolve every <input id="every" type="number" value="60" min="30" max="500" size="4"> steps
+</div>
+<div id="info">starting...</div>
+<div id="grid"></div>
+
+<script>
+const ALPHA = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-";
+const SYM = ALPHA.split("");
+const RAD = 4, W = 30, MUT = 0.04, XMUT = 0.03, ELITE = 4, POOL = 8, NBOARDS = 16;
+
+// hex cells in axial coordinates, radius 4
+const cells = [], key = {};
+for (let q = -RAD; q <= RAD; q++) {
+  for (let r = Math.max(-RAD, -q - RAD); r <= Math.min(RAD, -q + RAD); r++) {
+    key[q + "," + r] = cells.length;
+    cells.push([q, r]);
+  }
+}
+const N = cells.length;
+const DIRS = [[1,0],[-1,0],[0,1],[0,-1],[1,-1],[-1,1]];
+const nbr = cells.map(([q, r]) => DIRS.map(([dq, dr]) => {
+  const k = key[(q + dq) + "," + (r + dr)];
+  return k === undefined ? -1 : k;
+}));
+const HMAX = Math.log2(Math.min(64, N));
+
+function rnd(n) { return Math.floor(Math.random() * n); }
+function randomRule() { let s = ""; for (let i = 0; i < 64; i++) s += SYM[rnd(64)]; return s; }
+function parseRule(r) { const a = new Uint8Array(64); for (let i = 0; i < 64; i++) a[i] = ALPHA.indexOf(r[i]); return a; }
+function randomState() { const a = new Uint8Array(N); for (let i = 0; i < N; i++) a[i] = rnd(64); return a; }
+function mk(rule, state) { return { rule, ri: parseRule(rule), state, hist: [], fit: 0 }; }
+
+let boards = [], gen = 0, tick = 0, sinceEvo = 0, bestEver = 0, running = true, timer = null;
+
+const $ = id => document.getElementById(id);
+const grid = $("grid"), info = $("info");
+const wmode = $("wmode"), wsym = $("wsym"), everyEl = $("every"), speedEl = $("speed");
+
+function every() { return Math.max(W, parseInt(everyEl.value) || 60); }
+
+function wild() {
+  if (wmode.value === "random") return rnd(64);
+  if (wmode.value === "fixed") { const i = ALPHA.indexOf(wsym.value); return i < 0 ? 0 : i; }
+  return tick % 2 === 0 ? 0 : 63; // 'a' and '-'
+}
+
+function stepBoard(b, w) {
+  const cur = b.state, next = new Uint8Array(N), ri = b.ri;
+  const counts = new Array(64).fill(0);
+  let changed = 0;
+  for (let i = 0; i < N; i++) {
+    let s = cur[i];
+    const ns = nbr[i];
+    for (let d = 0; d < 6; d++) { const n = ns[d]; if (n >= 0) s += cur[n]; }
+    const v = ri[(s + w) % 64];
+    next[i] = v;
+    counts[v]++;
+    if (v !== cur[i]) changed++;
+  }
+  let H = 0;
+  for (const c of counts) if (c) { const p = c / N; H -= p * Math.log2(p); }
+  b.hist.push([H / HMAX, changed / N]);
+  if (b.hist.length > 200) b.hist.shift();
+  b.state = next;
+}
+
+function fitness(b) {
+  const h = b.hist.slice(-W);
+  if (!h.length) return 0;
+  let sh = 0, sa = 0;
+  for (const [H, a] of h) { sh += H; sa += a; }
+  return 0.5 * (sh / h.length) + 0.5 * (sa / h.length);
+}
+
+function evolve() {
+  for (const b of boards) b.fit = fitness(b);
+  const order = [...boards].sort((x, y) => y.fit - x.fit);
+  // snapshot parents first, since replacing boards mutates them
+  const snap = order.slice(0, POOL).map(b => ({ rule: b.rule, state: b.state, fit: b.fit }));
+  const elites = new Set(order.slice(0, ELITE));
+  for (const b of order) {
+    if (elites.has(b)) continue;
+    const p1 = snap[rnd(POOL)], p2 = snap[rnd(POOL)];
+    let r = "";
+    for (let i = 0; i < 64; i++) {
+      let c = (Math.random() < 0.5 ? p1 : p2).rule[i];
+      if (Math.random() < MUT) c = SYM[rnd(64)];
+      r += c;
+    }
+    const better = p1.fit >= p2.fit ? p1 : p2;
+    const st = new Uint8Array(better.state);
+    for (let i = 0; i < N; i++) if (Math.random() < XMUT) st[i] = rnd(64);
+    b.rule = r; b.ri = parseRule(r); b.state = st; b.hist = []; b.fit = 0;
+  }
+  gen++;
+}
+
+function drawBoard(b) {
+  const ctx = b.ctx, s = 10, cx = 120, cy = 90, sq3 = Math.sqrt(3);
+  ctx.fillStyle = "#0b0b0b";
+  ctx.fillRect(0, 0, b.canvas.width, b.canvas.height);
+  for (let i = 0; i < N; i++) {
+    const [q, r] = cells[i];
+    const x = cx + s * sq3 * (q + r / 2), y = cy + s * 1.5 * r;
+    const v = b.state[i];
+    ctx.beginPath();
+    for (let k = 0; k < 6; k++) {
+      const a = Math.PI / 180 * (60 * k + 30);
+      const px = x + s * Math.cos(a), py = y + s * Math.sin(a);
+      if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "hsl(" + (v * 360 / 64) + ",70%,50%)";
+    ctx.fill();
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = 0.5;
+    ctx.stroke();
+  }
+}
+
+function buildDOM() {
+  grid.innerHTML = "";
+  boards.forEach((b, i) => {
+    const card = document.createElement("div");
+    card.className = "card";
+    const cv = document.createElement("canvas");
+    cv.width = 240; cv.height = 180;
+    const meta = document.createElement("div"); meta.className = "meta";
+    const rule = document.createElement("div"); rule.className = "rule";
+    card.append(cv, meta, rule);
+    grid.append(card);
+    b.card = card; b.canvas = cv; b.ctx = cv.getContext("2d");
+    b.meta = meta; b.ruleEl = rule; b.idx = i;
+  });
+}
+
+function render() {
+  let bestIdx = 0, sum = 0;
+  boards.forEach((b, i) => {
+    if (b.fit > boards[bestIdx].fit) bestIdx = i;
+    sum += b.fit;
+  });
+  boards.forEach((b, i) => {
+    drawBoard(b);
+    const last = b.hist[b.hist.length - 1] || [0, 0];
+    b.meta.textContent = "#" + i + "  fit " + b.fit.toFixed(3) +
+      "  H " + last[0].toFixed(2) + "  act " + last[1].toFixed(2);
+    b.ruleEl.textContent = b.rule;
+    b.card.classList.toggle("best", i === bestIdx);
+  });
+  const best = boards[bestIdx].fit;
+  bestEver = Math.max(bestEver, best);
+  info.textContent = "gen " + gen + "  tick " + tick +
+    "  next evolve in " + (every() - sinceEvo) +
+    "  best " + best.toFixed(3) + "  mean " + (sum / boards.length).toFixed(3) +
+    "  best ever " + bestEver.toFixed(3);
+}
+
+function tickOnce() {
+  const w = wild();
+  for (const b of boards) {
+    stepBoard(b, w);
+    b.fit = fitness(b);
+  }
+  tick++;
+  sinceEvo++;
+  if (sinceEvo >= every()) { evolve(); sinceEvo = 0; }
+  render();
+}
+
+function init() {
+  boards = [];
+  for (let i = 0; i < NBOARDS; i++) boards.push(mk(randomRule(), randomState()));
+  gen = 0; tick = 0; sinceEvo = 0; bestEver = 0;
+  buildDOM();
+  render();
+}
+
+function startTimer() {
+  if (timer) clearInterval(timer);
+  timer = setInterval(() => { if (running) tickOnce(); }, 1000 / parseInt(speedEl.value));
+}
+
+$("play").onclick = () => {
+  running = !running;
+  $("play").textContent = running ? "Pause" : "Play";
+};
+$("stepb").onclick = () => { if (!running) tickOnce(); };
+$("evo").onclick = () => { evolve(); sinceEvo = 0; render(); };
+$("reset").onclick = () => { init(); };
+speedEl.oninput = startTimer;
+
+init();
+startTimer();
+</script>
+</body></html>
