@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>hanb 64-symbol hex board</title>
+<style>
+body{font-family:monospace;background:#111;color:#ddd;margin:10px}
+button,select,input{font-family:monospace;margin:2px}
+textarea{width:100%;height:3.5em;font-family:monospace;background:#222;color:#eee;border:1px solid #444}
+#rule{font-size:11px;white-space:pre;overflow-x:auto;background:#1a1a1a;padding:6px;border:1px solid #333}
+canvas{background:#000;display:block;margin:6px 0;max-width:100%}
+.err{color:#f66}
+</style></head><body>
+<h3>hanb: 61-cell hex board, 64-symbol cells</h3>
+<p>Alphabet (index 0..63): <code id="alpha"></code></p>
+<div>
+<button id="rnd">New random rule</button>
+<button id="board">Random board</button>
+<button id="step">Step</button>
+<button id="play">Play</button>
+Speed <input id="speed" type="range" min="50" max="1000" value="300">
+</div>
+<div>Wildcard:
+<select id="wmode"><option value="random">random per step</option><option value="fixed">fixed symbol</option><option value="alt">alternate 0 / 63</option></select>
+symbol <input id="wchar" value="a" size="2" maxlength="1">
+</div>
+<p>Ruleset (64 chars; char i = output for input value i):</p>
+<textarea id="rulestr"></textarea>
+<button id="apply">Apply ruleset</button> <span id="rerr" class="err"></span>
+<canvas id="c" width="620" height="560"></canvas>
+<div id="status"></div>
+<p>Rule: next = RULE[(self + sum of 6 neighbours + wildcard) mod 64]. Off-board neighbours read 0. Click a cell to bump its value by 1. Yellow outline = centre.</p>
+<pre id="rule"></pre>
+<script>
+const ALPHA="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-";
+document.getElementById('alpha').textContent=ALPHA;
+const DIRS=[[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+const RAD=4;
+const cells=[];const idx=new Map();
+for(let q=-RAD;q<=RAD;q++)for(let r=-RAD;r<=RAD;r++){
+  if(Math.max(Math.abs(q),Math.abs(r),Math.abs(q+r))<=RAD){idx.set(q+','+r,cells.length);cells.push([q,r]);}
+}
+const N=cells.length;
+const nbr=cells.map(([q,r])=>DIRS.map(([dq,dr])=>{const j=idx.get((q+dq)+','+(r+dr));return j===undefined?-1:j;}));
+let state=new Array(N).fill(0);
+let rule=new Array(64).fill(0);
+let gen=0,timer=null;
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const SIZE=22;
+
+function parseRule(s){
+  if(s.length!==64)return "need exactly 64 chars (got "+s.length+")";
+  for(const ch of s)if(ALPHA.indexOf(ch)<0)return "invalid char '"+ch+"'";
+  rule=[...s].map(ch=>ALPHA.indexOf(ch));
+  document.getElementById('rerr').textContent='';
+  showRule();return null;
+}
+function setRule(s){
+  document.getElementById('rulestr').value=s;
+  const e=parseRule(s);
+  if(e)document.getElementById('rerr').textContent=e;
+}
+function randomRuleStr(){let s='';for(let i=0;i<64;i++)s+=ALPHA[Math.floor(Math.random()*64)];return s;}
+function randomBoard(){state=state.map(()=>Math.floor(Math.random()*64));gen=0;draw();}
+function wildValue(){
+  const m=document.getElementById('wmode').value;
+  if(m==='random')return Math.floor(Math.random()*64);
+  if(m==='alt')return gen%2?63:0;
+  const i=ALPHA.indexOf(document.getElementById('wchar').value);
+  return i<0?0:i;
+}
+function stepOnce(){
+  const w=wildValue();
+  const next=new Array(N);
+  for(let i=0;i<N;i++){
+    let sum=0;
+    for(const j of nbr[i])if(j>=0)sum+=state[j];
+    next[i]=rule[(state[i]+sum+w)%64];
+  }
+  state=next;gen++;draw();
+}
+function hexCenter(q,r){
+  return [cv.width/2+SIZE*Math.sqrt(3)*(q+r/2), cv.height/2+SIZE*1.5*r];
+}
+function hexPath(x,y,s){
+  ctx.beginPath();
+  for(let k=0;k<6;k++){const a=Math.PI/180*(60*k-30);ctx.lineTo(x+s*Math.cos(a),y+s*Math.sin(a));}
+  ctx.closePath();
+}
+function draw(){
+  ctx.fillStyle='#000';ctx.fillRect(0,0,cv.width,cv.height);
+  let live=0;const seen=new Set();
+  for(let i=0;i<N;i++){
+    const [q,r]=cells[i];const [x,y]=hexCenter(q,r);
+    const v=state[i];if(v)live++;seen.add(v);
+    hexPath(x,y,SIZE-2);
+    ctx.fillStyle=v===0?'#222':`hsl(${v/64*360},70%,${40+(v%7)*3}%)`;
+    ctx.fill();
+    if(q===0&&r===0){ctx.lineWidth=3;ctx.strokeStyle='#ff0';ctx.stroke();}
+    ctx.fillStyle='#fff';ctx.font='11px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(ALPHA[v],x,y);
+  }
+  document.getElementById('status').textContent=`Generation: ${gen} | non-zero cells: ${live} | distinct symbols: ${seen.size} | cells: ${N}`;
+}
+function showRule(){
+  let out='';
+  for(let i=0;i<64;i++){out+=ALPHA[i]+' -> '+ALPHA[rule[i]]+(i%8===7?'\n':'   ');}
+  document.getElementById('rule').textContent=out;
+}
+cv.addEventListener('click',e=>{
+  const b=cv.getBoundingClientRect();
+  const px=(e.clientX-b.left)*cv.width/b.width,py=(e.clientY-b.top)*cv.height/b.height;
+  let best=-1,bd=1e9;
+  for(let i=0;i<N;i++){const [x,y]=hexCenter(cells[i][0],cells[i][1]);const d=(x-px)**2+(y-py)**2;if(d<bd){bd=d;best=i;}}
+  if(best>=0&&bd<SIZE*SIZE){state[best]=(state[best]+1)%64;draw();}
+});
+document.getElementById('apply').onclick=()=>setRule(document.getElementById('rulestr').value.trim());
+document.getElementById('rnd').onclick=()=>{setRule(randomRuleStr());};
+document.getElementById('board').onclick=randomBoard;
+document.getElementById('step').onclick=stepOnce;
+document.getElementById('play').onclick=function(){
+  if(timer){clearInterval(timer);timer=null;this.textContent='Play';}
+  else{timer=setInterval(stepOnce,+document.getElementById('speed').value);this.textContent='Pause';}
+};
+document.getElementById('speed').oninput=function(){if(timer){clearInterval(timer);timer=setInterval(stepOnce,+this.value);}};
+setRule(randomRuleStr());
+randomBoard();
+</script></body></html>
