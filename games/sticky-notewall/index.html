@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sticky Note Wall</title>
+<script src="/__api/h4ks.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, sans-serif; color: #222;
+    background: #3b4a5a; min-height: 100vh;
+  }
+  header {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 10px 16px; background: rgba(0,0,0,0.35); color: #fff;
+  }
+  header h1 { font-size: 20px; margin: 0; }
+  #who { font-size: 14px; opacity: 0.9; }
+  button {
+    font: inherit; padding: 6px 12px; border: 0; border-radius: 6px; cursor: pointer;
+    background: #fff; color: #222;
+  }
+  button.primary { background: #ffd23f; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  #composer {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start;
+    padding: 12px 16px; background: rgba(255,255,255,0.08);
+  }
+  #composer textarea {
+    flex: 1 1 260px; min-height: 60px; font: inherit; padding: 8px; border-radius: 6px; border: 0;
+  }
+  .swatches { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .swatch {
+    width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0;
+  }
+  .swatch.sel { border-color: #fff; box-shadow: 0 0 0 2px #000; }
+  #status { color: #fff; padding: 4px 16px; font-size: 13px; min-height: 18px; }
+  #wall {
+    position: relative; width: 100%; min-height: 70vh; overflow: auto;
+    padding: 16px;
+    background-image: radial-gradient(rgba(255,255,255,0.08) 1px, transparent 1px);
+    background-size: 22px 22px;
+  }
+  .note {
+    position: absolute; width: 200px; min-height: 120px; padding: 12px 12px 30px;
+    box-shadow: 2px 4px 8px rgba(0,0,0,0.35); font-size: 15px; line-height: 1.35;
+    white-space: pre-wrap; word-wrap: break-word; transform: rotate(var(--rot));
+  }
+  .note .pin {
+    position: absolute; top: -8px; left: 50%; transform: translateX(-50%);
+    width: 14px; height: 14px; border-radius: 50%; background: #c0392b; box-shadow: 0 1px 2px #000;
+  }
+  .note .by {
+    position: absolute; bottom: 6px; left: 10px; right: 10px; font-size: 11px; opacity: 0.65;
+    display: flex; justify-content: space-between; gap: 6px;
+  }
+  .note .actions button { font-size: 11px; padding: 2px 6px; }
+  .note textarea {
+    width: 100%; min-height: 80px; font: inherit; border: 1px dashed #555; background: transparent; resize: vertical;
+  }
+  #empty { color: #fff; opacity: 0.7; padding: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sticky Note Wall</h1>
+  <div id="who"></div>
+  <div>
+    <button id="loginBtn" style="display:none">Log in to pin</button>
+  </div>
+</header>
+
+<div id="composer">
+  <textarea id="draft" maxlength="500" placeholder="Write a note..."></textarea>
+  <div>
+    <div class="swatches" id="swatches"></div>
+    <div style="margin-top:8px"><button class="primary" id="pinBtn">Pin note</button></div>
+  </div>
+</div>
+<div id="status"></div>
+<div id="wall"><div id="empty" style="display:none">No notes yet. Pin the first one!</div></div>
+
+<script>
+const COLORS = {
+  yellow: "#ffeb7a", pink: "#ffb3c7", blue: "#a8d8ff", green: "#b9f0a4", orange: "#ffc78a", purple: "#d9b8ff"
+};
+
+let user = null;
+let myColor = "yellow";
+let draftTimer = null;
+const wall = document.getElementById("wall");
+const statusEl = document.getElementById("status");
+const draftEl = document.getElementById("draft");
+const pinBtn = document.getElementById("pinBtn");
+const loginBtn = document.getElementById("loginBtn");
+const who = document.getElementById("who");
+const swatches = document.getElementById("swatches");
+const emptyEl = document.getElementById("empty");
+
+const notes = h4ks.db.collection("notes");
+const prefs = h4ks.db.collection("prefs");
+
+function setStatus(msg) { statusEl.textContent = msg || ""; }
+
+function buildSwatches() {
+  swatches.textContent = "";
+  for (const [name, hex] of Object.entries(COLORS)) {
+    const b = document.createElement("button");
+    b.className = "swatch" + (name === myColor ? " sel" : "");
+    b.style.background = hex;
+    b.title = name;
+    b.onclick = () => { myColor = name; buildSwatches(); savePrefs(); };
+    swatches.appendChild(b);
+  }
+}
+
+async function savePrefs() {
+  if (!user) return;
+  try { await prefs.set("settings", { color: myColor }); } catch (e) { setStatus("Could not save color: " + e.message); }
+}
+
+async function loadPrefs() {
+  if (!user) return;
+  try {
+    const s = await prefs.get("settings");
+    if (s && s.data && COLORS[s.data.color]) myColor = s.data.color;
+    const d = await prefs.get("draft");
+    if (d && d.data && typeof d.data.text === "string") draftEl.value = d.data.text;
+  } catch (e) { setStatus("Could not load your settings: " + e.message); }
+  buildSwatches();
+}
+
+function scheduleDraftSave() {
+  if (!user) return;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    prefs.set("draft", { text: draftEl.value }).catch(() => {});
+  }, 800);
+}
+draftEl.addEventListener("input", scheduleDraftSave);
+
+function rot() { return ((Math.random() * 6) - 3).toFixed(1) + "deg"; }
+
+function renderNote(doc) {
+  const d = doc.data || {};
+  const el = document.createElement("div");
+  el.className = "note";
+  el.style.background = COLORS[d.color] || COLORS.yellow;
+  el.style.left = (d.x ?? 20) + "px";
+  el.style.top = (d.y ?? 20) + "px";
+  el.style.setProperty("--rot", d.rot || "0deg");
+
+  const pin = document.createElement("div");
+  pin.className = "pin";
+  el.appendChild(pin);
+
+  const body = document.createElement("div");
+  body.textContent = d.text || "";
+  el.appendChild(body);
+
+  const by = document.createElement("div");
+  by.className = "by";
+  const author = document.createElement("span");
+  author.textContent = "— " + (doc.owner || "anon");
+  by.appendChild(author);
+
+  if (doc.mine && user) {
+    const acts = document.createElement("span");
+    acts.className = "actions";
+    const edit = document.createElement("button");
+    edit.textContent = "edit";
+    edit.onclick = () => startEdit(doc, el);
+    const del = document.createElement("button");
+    del.textContent = "remove";
+    del.onclick = () => removeNote(doc.id);
+    acts.append(edit, del);
+    by.appendChild(acts);
+  }
+  el.appendChild(by);
+  wall.appendChild(el);
+}
+
+function startEdit(doc, el) {
+  el.textContent = "";
+  const ta = document.createElement("textarea");
+  ta.maxLength = 500;
+  ta.value = (doc.data && doc.data.text) || "";
+  el.appendChild(ta);
+  const row = document.createElement("div");
+  row.style.marginTop = "6px";
+  const save = document.createElement("button");
+  save.textContent = "save";
+  save.onclick = async () => {
+    const text = ta.value.trim();
+    if (!text) return;
+    try {
+      await notes.set(doc.id, { ...doc.data, text }, { public: true });
+      await refresh();
+    } catch (e) { setStatus("Edit failed: " + e.message); }
+  };
+  const cancel = document.createElement("button");
+  cancel.textContent = "cancel";
+  cancel.onclick = refresh;
+  row.append(save, document.createTextNode(" "), cancel);
+  el.appendChild(row);
+}
+
+async function removeNote(id) {
+  try { await notes.delete(id); await refresh(); }
+  catch (e) { setStatus("Remove failed: " + e.message); }
+}
+
+async function refresh() {
+  try {
+    const res = await notes.list({ limit: 100 });
+    const docs = Array.isArray(res) ? res : (res.items || res.documents || []);
+    wall.querySelectorAll(".note").forEach(n => n.remove());
+    emptyEl.style.display = docs.length ? "none" : "block";
+    docs.forEach(renderNote);
+    setStatus("");
+  } catch (e) { setStatus("Could not load notes: " + e.message); }
+}
+
+pinBtn.onclick = async () => {
+  const text = draftEl.value.trim();
+  if (!text) return;
+  if (!user) { setStatus("Log in to pin a note."); return; }
+  const maxX = Math.max(40, wall.clientWidth - 240);
+  const maxY = Math.max(40, wall.clientHeight - 160);
+  pinBtn.disabled = true;
+  try {
+    await notes.add({
+      text, color: myColor,
+      x: Math.floor(Math.random() * maxX), y: Math.floor(Math.random() * maxY), rot: rot()
+    }, { public: true });
+    draftEl.value = "";
+    await prefs.set("draft", { text: "" }).catch(() => {});
+    await refresh();
+  } catch (e) { setStatus("Pin failed: " + e.message); }
+  pinBtn.disabled = false;
+};
+
+loginBtn.onclick = () => h4ks.login();
+
+(async () => {
+  try { user = await h4ks.user(); } catch (e) { user = null; }
+  if (user) {
+    who.textContent = "Logged in as " + user.username;
+    await loadPrefs();
+  } else {
+    who.textContent = "Browsing as a visitor. Log in to pin notes.";
+    loginBtn.style.display = "inline-block";
+    draftEl.disabled = true;
+    draftEl.placeholder = "Log in to write a note";
+    buildSwatches();
+  }
+  refresh();
+})();
+</script>
+</body>
+</html>
