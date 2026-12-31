@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>File transfer over PeerJS relays</title>
+<script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+  section { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+  input[type=text] { width: 100%; box-sizing: border-box; padding: .4rem; }
+  button { padding: .5rem 1rem; margin-top: .5rem; cursor: pointer; }
+  #log { font-family: monospace; font-size: .85rem; white-space: pre-wrap; background: #111; color: #0f0; padding: .5rem; border-radius: 6px; min-height: 3rem; }
+</style>
+</head>
+<body>
+<h1>File transfer over PeerJS relays</h1>
+
+<section id="sendBox">
+  <h2>Send a file</h2>
+  <input type="file" id="fileInput">
+  <div><button id="shareBtn" disabled>Start sharing</button></div>
+  <p>Share link: <input type="text" id="shareLink" readonly></p>
+  <p>Keep this tab open while others download. The file goes directly to the downloader over WebRTC.</p>
+</section>
+
+<section id="recvBox" hidden>
+  <h2>Receive a file</h2>
+  <p id="recvStatus">Connecting to sender...</p>
+  <a id="downloadLink" hidden>Download file</a>
+</section>
+
+<div id="log"></div>
+
+<script>
+  const CHUNK = 16384;          // 16 KB per message
+  const logEl = document.getElementById('log');
+  function log(msg) {
+    logEl.textContent += `${new Date().toLocaleTimeString()}  ${msg}\n`;
+    console.log(msg);
+  }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  const remoteId = new URLSearchParams(location.search).get('get');
+
+  if (!remoteId) {
+    // ---------- SENDER ----------
+    document.getElementById('sendBox').hidden = false;
+    const fileInput = document.getElementById('fileInput');
+    const shareBtn = document.getElementById('shareBtn');
+    const shareLink = document.getElementById('shareLink');
+    let selectedFile = null;
+
+    const peer = new Peer({ debug: 1 });
+    peer.on('open', id => {
+      log(`signalling connected, peer id ${id}`);
+      fileInput.addEventListener('change', () => {
+        selectedFile = fileInput.files[0] || null;
+        shareBtn.disabled = !selectedFile;
+        if (selectedFile) log(`selected ${selectedFile.name} (${(selectedFile.size / 1024).toFixed(1)} KB)`);
+      });
+      shareBtn.addEventListener('click', async () => {
+        if (!selectedFile) return;
+        const link = `${location.origin}${location.pathname}?get=${peer.id}`;
+        shareLink.value = link;
+        try { await navigator.clipboard.writeText(link); log('link copied'); } catch (_) {}
+        log('share link ready; waiting for downloaders');
+      });
+    });
+    peer.on('error', err => log(`peer error: ${err.type} ${err.message || ''}`));
+
+    // Serve every downloader that connects, using the file selected at share time
+    peer.on('connection', conn => {
+      conn.on('open', async () => {
+        log(`downloader connected (${conn.peer})`);
+        const file = selectedFile;
+        if (!file) { log('no file selected; closing'); conn.close(); return; }
+        const buf = await file.arrayBuffer();
+        const total = Math.ceil(buf.byteLength / CHUNK);
+        conn.send({ type: 'meta', name: file.name, mime: file.type, size: buf.byteLength, chunks: total });
+        for (let i = 0; i < total; i++) {
+          // backpressure so the send queue does not balloon
+          while (conn.dataChannel && conn.dataChannel.bufferedAmount > 4 * 1024 * 1024) await sleep(5);
+          const slice = buf.slice(i * CHUNK, Math.min((i + 1) * CHUNK, buf.byteLength));
+          conn.send({ type: 'chunk', i, data: slice });
+          if ((i + 1) % 200 === 0) log(`sent ${i + 1}/${total}`);
+        }
+        conn.send({ type: 'done' });
+        log(`file sent (${total} chunks), waiting for receiver to confirm`);
+      });
+      conn.on('data', msg => {
+        if (msg && msg.type === 'ack') { log('receiver confirmed download'); conn.close(); }
+      });
+      conn.on('error', err => log(`connection error: ${err.type || err}`));
+      conn.on('close', () => log('downloader disconnected'));
+    });
+
+  } else {
+    // ---------- RECEIVER ----------
+    document.getElementById('recvBox').hidden = false;
+    const status = document.getElementById('recvStatus');
+    const peer = new Peer({ debug: 1 });
+    let meta = null, parts = [], got = 0;
+
+    peer.on('error', err => {
+      log(`peer error: ${err.type} ${err.message || ''}`);
+      status.textContent = `Error: ${err.type}`;
+    });
+
+    peer.on('open', () => {
+      log(`signalling connected, connecting to ${remoteId}`);
+      const conn = peer.connect(remoteId, { reliable: true });
+      conn.on('open', () => {
+        log('connected to sender, waiting for file');
+        status.textContent = 'Connected. Receiving file...';
+      });
+      conn.on('data', msg => {
+        if (!msg) return;
+        if (msg.type === 'meta') {
+          meta = msg; parts = new Array(msg.chunks); got = 0;
+          log(`receiving ${msg.name} (${msg.size} bytes, ${msg.chunks} chunks)`);
+        } else if (msg.type === 'chunk') {
+          const d = msg.data instanceof ArrayBuffer ? msg.data : (msg.data.buffer || msg.data);
+          if (!parts[msg.i]) got++;
+          parts[msg.i] = d;
+          if (got % 200 === 0) log(`progress ${got}/${meta.chunks}`);
+        } else if (msg.type === 'done') {
+          if (!meta || got !== meta.chunks) {
+            log(`incomplete: got ${got} of ${meta ? meta.chunks : '?'} chunks`);
+            status.textContent = 'Transfer incomplete. Try again.';
+            return;
+          }
+          const blob = new Blob(parts, { type: meta.mime || 'application/octet-stream' });
+          const url = URL.createObjectURL(blob);
+          const a = document.getElementById('downloadLink');
+          a.href = url;
+          a.download = meta.name || 'download';
+          a.textContent = `Download ${a.download} (${(blob.size / 1024).toFixed(1)} KB)`;
+          a.hidden = false;
+          status.textContent = 'File received.';
+          log(`received ${a.download} (${blob.size} bytes)`);
+          a.click();
+          conn.send({ type: 'ack' });
+        }
+      });
+      conn.on('error', err => {
+        log(`connection error: ${err.type || err}`);
+        status.textContent = `Connection error: ${err.type || err}`;
+      });
+      conn.on('close', () => log('connection closed'));
+    });
+  }
+</script>
+</body>
+</html>
