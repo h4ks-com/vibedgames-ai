@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Horizon Terminal - Scurvy Sea</title>
+<style>
+  body { background:#000; margin:0; padding:12px; font-family: monospace; color:#ccc; }
+  #wrap { border:1px solid #444; display:inline-block; padding:6px; background:#050505; }
+  #term { white-space:pre; font-size:16px; line-height:1.0; letter-spacing:0; }
+  #controls { margin-top:8px; }
+  button { background:#111; color:#ddd; border:1px solid #555; font-family:monospace; padding:4px 10px; margin-right:4px; cursor:pointer; }
+  button:hover { background:#222; }
+  select { background:#111; color:#ddd; border:1px solid #555; font-family:monospace; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="term"></div>
+</div>
+<div id="controls">
+  <button id="regen">new horizon</button>
+  <button id="pause">pause</button>
+  <select id="mode">
+    <option value="calm">calm</option>
+    <option value="rough">rough</option>
+    <option value="storm">storm</option>
+  </select>
+  <select id="time">
+    <option value="dawn">dawn</option>
+    <option value="day" selected>day</option>
+    <option value="dusk">dusk</option>
+    <option value="night">night</option>
+  </select>
+</div>
+<script>
+// Text-mode colour horizon: sky above, sea below, with waves and a horizon line.
+const COLS = 72, ROWS = 20, HORIZON = 9;
+const termEl = document.getElementById('term');
+let running = true, t = 0, seed = Math.random() * 1000;
+
+const PALETTES = {
+  day:   { sky: ['#5fb4ff','#86c8ff','#aee0ff'], sea: ['#0a4c8a','#1565a8','#2a80c0','#0b3a66'], sun:'#ffd84a' },
+  dawn:  { sky: ['#ff9a5a','#ffb877','#ffd6a0'], sea: ['#3a2a5a','#4c3a70','#2a3d6a','#5a3a5a'], sun:'#ffe27a' },
+  dusk:  { sky: ['#c2486b','#e07050','#f0a060'], sea: ['#3a1f4a','#2a2a5a','#4a2a5a','#201a3a'], sun:'#ffb347' },
+  night: { sky: ['#05071a','#0a0f2a','#111a3a'], sea: ['#061026','#0a1a36','#0d2244','#040a18'], sun:'#e8e8ff' }
+};
+const WAVE_CHARS = ['~','≈','∼','-','_','·'];
+
+// Deterministic-ish noise so the sea moves smoothly.
+function noise(x, y) {
+  const s = Math.sin(x * 12.9898 + y * 78.233 + seed) * 43758.5453;
+  return s - Math.floor(s);
+}
+function wave(x, time, amp) {
+  return Math.sin(x * 0.18 + time * 0.6) * amp + Math.sin(x * 0.07 - time * 0.3) * amp * 0.6;
+}
+
+function colorSpan(ch, color) {
+  return `<span style="color:${color}">${ch}</span>`;
+}
+
+function render() {
+  const mode = document.getElementById('mode').value;
+  const tod  = document.getElementById('time').value;
+  const P = PALETTES[tod];
+  const amp = mode === 'calm' ? 0.4 : mode === 'rough' ? 1.2 : 2.2;
+  const skyLayer = (row) => P.sky[Math.min(P.sky.length-1, Math.floor(row / (HORIZON/P.sky.length)))];
+  const seaLayer = (row) => P.sea[Math.min(P.sea.length-1, Math.floor((row-HORIZON) / ((ROWS-HORIZON)/P.sea.length)))];
+  const sunX = Math.floor(COLS * 0.7), sunY = HORIZON - 3;
+  let out = '';
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (r < HORIZON) {
+        // Sky: stars at night, sun and clouds otherwise.
+        let ch = ' ', col = skyLayer(r);
+        const dx = c - sunX, dy = (r - sunY) * 2;
+        if (tod !== 'night' && dx*dx + dy*dy < 9) { ch = '@'; col = P.sun; }
+        else if (tod === 'night' && noise(c, r) > 0.985) { ch = '*'; col = '#ffffff'; }
+        else if (tod !== 'night' && noise(c + t*0.05, r) > 0.93 && r < HORIZON-2) { ch = r % 2 ? '~' : '='; col = '#ffffff'; }
+        else if (tod !== 'night' && noise(c, r+3) > 0.97) { ch = '.'; col = '#ffffff'; }
+        out += colorSpan(ch, col);
+      } else if (r === HORIZON) {
+        // Horizon line with a sun glint under the sun.
+        const glint = Math.abs(c - sunX) < 4 && tod !== 'night';
+        out += colorSpan(glint ? '=' : '-', glint ? P.sun : '#c8d8e8');
+      } else {
+        // Sea: wave rows with characters chosen by wave height.
+        const w = wave(c, t, amp) + (noise(c, r) - 0.5) * amp * 0.5;
+        const depth = r - HORIZON;
+        let ch = ' ';
+        if (w > depth * 0.3 - 0.2) ch = WAVE_CHARS[Math.min(WAVE_CHARS.length-1, Math.floor(Math.abs(w)*2) % WAVE_CHARS.length)];
+        else if (depth > 2) ch = noise(c, r + t*0.1) > 0.96 ? ',' : ' ';
+        // Sun reflection column.
+        if (tod !== 'night' && Math.abs(c - sunX) < 3 && depth < 5 && noise(c,r+t) > 0.3) ch = '▒';
+        out += colorSpan(ch, seaLayer(r));
+      }
+    }
+    out += '\n';
+  }
+  termEl.innerHTML = out;
+}
+
+function tick() {
+  if (running) { t += 0.25; render(); }
+  setTimeout(tick, 120);
+}
+document.getElementById('regen').onclick = () => { seed = Math.random() * 1000; render(); };
+document.getElementById('pause').onclick = (e) => { running = !running; e.target.textContent = running ? 'pause' : 'play'; };
+document.getElementById('mode').onchange = render;
+document.getElementById('time').onchange = render;
+tick();
+</script>
+</body>
+</html>
