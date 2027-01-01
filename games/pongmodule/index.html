@@ -1,0 +1,297 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>CA Desktop</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1b2a3a;font:12px monospace;color:#ddd;user-select:none}
+#desk{position:absolute;left:0;right:0;top:0;bottom:34px;overflow:hidden}
+#bar{position:absolute;left:0;right:0;bottom:0;height:34px;background:#222;display:flex;gap:6px;align-items:center;padding:0 6px;box-sizing:border-box;border-top:1px solid #444}
+#bar button{background:#333;color:#ddd;border:1px solid #555;padding:4px 10px;font:12px monospace;cursor:pointer}
+#bar button:hover{background:#444}
+#bar .hint{margin-left:auto;color:#888}
+.win{position:absolute;background:#2b2b2b;border:1px solid #555;box-shadow:0 4px 14px rgba(0,0,0,.5);display:flex;flex-direction:column;min-width:200px;min-height:120px;box-sizing:border-box}
+.win.focus{border-color:#8af}
+.title{height:24px;flex:none;background:#3a3a3a;display:flex;align-items:center;padding:0 6px;gap:6px;cursor:move}
+.title span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.title .x{background:#c33;color:#fff;border:0;width:18px;height:18px;padding:0;cursor:pointer;line-height:16px}
+.body{flex:1;position:relative;min-height:0;overflow:hidden;background:#000}
+.grip{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,#888 50%)}
+.gc{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);image-rendering:pixelated;background:#000}
+.notes{position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;background:#111;color:#cfc;border:0;padding:6px;font:13px monospace;resize:none;outline:none}
+</style></head>
+<body>
+<div id="desk"></div>
+<div id="bar">
+  <button id="bPong">+ Cellular Pong</button>
+  <button id="bNotes">+ Notes</button>
+  <button id="bTile">Tile</button>
+  <button id="bCasc">Cascade</button>
+  <span class="hint">drag title · resize corner · click to focus · space = laser (focused pong)</span>
+</div>
+<script>
+const PAL=[];
+(function(){
+  const BASIC=[[0,0,0],[128,0,0],[0,128,0],[128,128,0],[0,0,128],[128,0,128],[0,128,128],[192,192,192],[128,128,128],[255,0,0],[0,255,0],[255,255,0],[0,0,255],[255,0,255],[0,255,255],[255,255,255]];
+  const LV=[0,95,135,175,215,255];
+  for(let i=0;i<256;i++){
+    let c;
+    if(i<16) c=BASIC[i];
+    else if(i<232){const j=i-16; c=[LV[Math.floor(j/36)],LV[Math.floor(j/6)%6],LV[j%6]];}
+    else {const v=8+10*(i-232); c=[v,v,v];}
+    PAL[i]='rgb('+c.join(',')+')';
+  }
+})();
+
+const COLS=120, ROWS=40, CW=9, CH=18, CVW=1080, CVH=720;
+const MS="YV0OWM#H", MN=["1D","2D","CY","BB"], MC=[46,159,196,214];
+const PP=[[208,209,215,216,203,204,210,217],[231,255,229,153,189,252,223,17],[51,45,39,87,123,159,231,19],[218,219,212,213,225,175,217,224]];
+const SS=[[94,130,136,166,58,100,178,22],[236,237,59,60,95,22,238,103],[22,28,34,40,46,82,118,154],[196,202,208,214,220,226,231,52]];
+const BG=[[173,167,131,180],[17,17,17,235],[24,31,38,22],[25,32,52,94]];
+const Q=[90,126,150,60,110,222,250,182];
+const tr=Math.trunc;
+const rnd=n=>Math.floor(Math.random()*n);
+
+// Each call makes an independent copy of the CA pong game drawn onto its own canvas.
+function makeGame(cv){
+  const ctx=cv.getContext('2d');
+  ctx.font='15px monospace'; ctx.textBaseline='top'; ctx.textAlign='center';
+
+  function mk(){return {x:0,y:0,w:0,h:0,z:0,s:0,p:0,q:0,m:0,h1:9,h2:9,bx:3,bd:1,fl:0,
+    a:new Array(80).fill(0),b:new Array(80).fill(0),
+    G:Array.from({length:40},()=>new Array(80).fill(0)),M:new Array(80).fill(0)};}
+  const V=[]; for(let i=0;i<12;i++) V.push(mk());
+  let t=0,n=0,g=0,pendingKey='';
+  let FB,FF,FC;
+  function resetBuf(){
+    FB=[];FF=[];FC=[];
+    for(let y=0;y<ROWS;y++){FB.push(new Array(COLS).fill(16));FF.push(new Array(COLS).fill(244));FC.push(new Array(COLS).fill(' '));}
+  }
+  function create(p){
+    let mw=tr(COLS*9/20), mh=tr(ROWS*9/20);
+    mw=mw<20?20:mw>80?80:mw; mh=mh<6?6:mh>40?40:mh;
+    p.w=18+(mw>18?rnd(mw-17):0);
+    p.h=6+(mh>6?rnd(mh-5):0);
+    p.x=COLS>p.w+2?rnd(COLS-p.w-2):0;
+    p.y=ROWS>p.h+2?rnd(ROWS-p.h-2):0;
+    p.z=Math.max(3,tr(p.h*3/5));
+    p.s=rnd(4); p.m=rnd(4); p.p=Q[rnd(8)]; p.q=Q[rnd(8)];
+    p.h1=9; p.h2=9; p.bx=3; p.bd=1; p.fl=0;
+    let m=2;
+    for(let x=0;x<p.w;x++){
+      m+=rnd(3)-1;
+      const mz=tr(p.z/2);
+      m=m<1?1:m>mz?mz:m;
+      p.M[x]=m;
+      p.a[x]=rnd(2);
+      p.b[x]=rnd(10)===0?1:0;
+      for(let y=0;y<p.h;y++) p.G[y][x]=rnd(8);
+    }
+  }
+  function process(p,k){
+    const W=p.w,H=p.h,z=p.z,e=H-z,by=z+tr(e/2),mx=W-4,sp=(k===' ');
+    if(p.fl>0)p.fl--;
+    if(sp){p.h2-=3; if(p.h2<1){p.h2=9;p.fl=3;}}
+    p.bx+=p.bd*2;
+    if(p.bx>=mx){p.bx=mx;p.bd=-1;p.h2--;if(p.h2<1){p.h2=9;p.fl=3;}}
+    if(p.bx<=3){p.bx=3;p.bd=1;p.h1--;if(p.h1<1){p.h1=9;p.fl=3;}}
+
+    if(p.m===0){
+      const u=[],w=[];
+      for(let x=0;x<W;x++){
+        const l=(x+W-1)%W, r=(x+1)%W;
+        u[x]=(p.p>>(((p.a[l]&1)*4)|((p.a[x]&1)*2)|(p.a[r]&1)))&1;
+        w[x]=(p.q>>(((p.b[l]&1)*4)|((p.b[x]&1)*2)|(p.b[r]&1)))&1;
+      }
+      for(let x=0;x<W;x++){
+        p.a[x]=u[x]; p.b[x]=w[x];
+        p.G[g%z][x]=u[x];
+        if(e>0)p.G[z+g%e][x]=w[x];
+      }
+    } else {
+      const N=[];
+      for(let y=0;y<H;y++){
+        N[y]=[];
+        for(let x=0;x<W;x++){
+          const c=p.G[y][x], nx=(c+1)%8;
+          let nb=0;
+          for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)if(dx||dy){
+            const q=p.G[(y+H+dy)%H][(x+W+dx)%W];
+            nb+= p.m===1 ? (q&1) : p.m===2 ? (q===nx?1:0) : (q===1?1:0);
+          }
+          N[y][x]= p.m===1 ? ((nb===3||nb===6||nb===7||nb===8||((c&1)&&nb===4))?1:0)
+                 : p.m===2 ? (nb>0?nx:c)
+                 : (c===0?(nb===2?1:0):(c===1?2:0));
+        }
+      }
+      for(let y=0;y<H;y++)for(let x=0;x<W;x++)p.G[y][x]=N[y][x];
+    }
+
+    const hd=`[H:${p.h1}|M:${p.h2}|${MN[p.m]}]`, hl=hd.length;
+    for(let y=-1;y<=H;y++){
+      const sy=p.y+1+y; if(sy<0||sy>=ROWS)continue;
+      for(let x=-1;x<=W;x++){
+        const sx=p.x+1+x; if(sx<0||sx>=COLS)continue;
+        FB[sy][sx]=16; FF[sy][sx]=244;
+        if(y<0||y===H){
+          FC[sy][sx]=(x<0||x===W)?'+':((y<0&&x>=0&&x<hl)?hd[x]:'-');
+          if(y<0&&x>=0&&x<hl)FF[sy][sx]=x<4?82:((x>4&&x<9)?MC[p.s]:250);
+        } else if(x<0||x===W){
+          FC[sy][sx]='|';
+        } else {
+          const hm=p.M[(x+tr(g/4))%W];
+          const dx=tr((x-tr(W/2))/2), dy=y-z+2;
+          const d=dx*dx+dy*dy;
+          const r=Math.max(4,tr(z*z/9));
+          let row,col;
+          if(y<z){row=y;col=(x+tr(g/3))%W;}
+          else {row=z+(g+e-y+z)%e; col=tr(W/2)+tr((x-tr(W/2))*10/(10+(y-z)*2));}
+          const c=p.G[row][col];
+          const bg = y<z ? (y>tr(z*2/3)?BG[p.s][2]:(y>tr(z/3)?BG[p.s][1]:BG[p.s][0])) : BG[p.s][3];
+          let fb;
+          if(p.fl) fb = p.fl>1?231:202;
+          else if(y<z&&y>=z-hm) fb = (y===z-hm)?((hm>tr(z/3))?255:(d<r*2?216:245)):238+((x+y)%3);
+          else if(y<z&&d<r) fb = p.s===1?231:202;
+          else if(y<z&&d<r*2) fb = p.s===1?253:208;
+          else if(c) fb = y<z ? PP[p.s][p.m===2?c:(x+c)%8] : SS[p.s][p.m===2?c:(x+g+c)%8];
+          else fb=bg;
+          FB[sy][sx]=fb;
+          let ff,fc;
+          if(x===2&&y===by){ff=231;fc='@';}
+          else if(x>=mx&&x<=mx+1&&y>=by-1&&y<=by){ff=MC[p.s];fc=MS[p.s*2+((g%4)<2?1:0)];}
+          else if(sp&&y===by&&x>2&&x<mx){ff=226;fc='=';}
+          else if(y===by&&x>=p.bx&&x<=p.bx+1){ff=p.bd>0?226:201;fc=p.bd>0?'-':'*';}
+          else {ff=0;fc=' ';}
+          FF[sy][sx]=ff; FC[sy][sx]=fc;
+        }
+      }
+    }
+  }
+  function frame(){
+    const k=pendingKey; pendingKey='';
+    if(g%22===0){ create(V[t]); t=(t+1)%12; n=Math.min(12,n+1); }
+    resetBuf();
+    for(let i=0;i<n;i++) process(V[(t+12-n+i)%12],k);
+    ctx.fillStyle='#000'; ctx.fillRect(0,0,CVW,CVH);
+    for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+      ctx.fillStyle=PAL[FB[y][x]];
+      ctx.fillRect(x*CW,y*CH,CW,CH);
+      if(FC[y][x]!==' '){
+        ctx.fillStyle=PAL[FF[y][x]];
+        ctx.fillText(FC[y][x],x*CW+CW/2,y*CH+1);
+      }
+    }
+    g++;
+  }
+  const timer=setInterval(frame,45);
+  return { key(k){pendingKey=k;}, stop(){clearInterval(timer);} };
+}
+
+// ---- windowing ----
+const desk=document.getElementById('desk');
+let zTop=10, focused=null, wins=[], spawnN=0;
+
+function focusWin(w){
+  if(focused) focused.el.classList.remove('focus');
+  focused=w; w.el.classList.add('focus'); w.el.style.zIndex=++zTop;
+}
+
+function fitCanvas(w){
+  if(!w.cv) return;
+  const s=Math.min(w.body.clientWidth/CVW, w.body.clientHeight/CVH);
+  if(!(s>0)) return;
+  w.cv.style.width=(CVW*s)+'px'; w.cv.style.height=(CVH*s)+'px';
+}
+
+function makeWindow(title,kind,x,y,w,h){
+  const el=document.createElement('div');
+  el.className='win';
+  Object.assign(el.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+  el.innerHTML='<div class="title"><span></span><button class="x" title="close">×</button></div><div class="body"></div><div class="grip"></div>';
+  el.querySelector('.title span').textContent=title;
+  desk.appendChild(el);
+  const body=el.querySelector('.body');
+  const win={el,body,kind,title:el.querySelector('.title span'),game:null,cv:null};
+  wins.push(win);
+
+  if(kind==='game'){
+    const cv=document.createElement('canvas');
+    cv.width=CVW; cv.height=CVH; cv.className='gc';
+    body.appendChild(cv);
+    win.cv=cv; win.game=makeGame(cv);
+  } else {
+    const ta=document.createElement('textarea');
+    ta.className='notes'; ta.placeholder='type notes here...';
+    body.appendChild(ta);
+  }
+
+  new ResizeObserver(()=>fitCanvas(win)).observe(body);
+
+  el.addEventListener('pointerdown',()=>focusWin(win));
+
+  el.querySelector('.x').addEventListener('click',e=>{
+    e.stopPropagation();
+    if(win.game) win.game.stop();
+    el.remove();
+    wins=wins.filter(v=>v!==win);
+    if(focused===win) focused=null;
+  });
+
+  el.querySelector('.title').addEventListener('pointerdown',e=>{
+    if(e.target.tagName==='BUTTON') return;
+    e.preventDefault();
+    const sx=e.clientX-el.offsetLeft, sy=e.clientY-el.offsetTop;
+    const mv=ev=>{
+      el.style.left=Math.max(0,ev.clientX-sx)+'px';
+      el.style.top=Math.max(0,ev.clientY-sy)+'px';
+    };
+    const up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);};
+    addEventListener('pointermove',mv); addEventListener('pointerup',up);
+  });
+
+  el.querySelector('.grip').addEventListener('pointerdown',e=>{
+    e.preventDefault(); e.stopPropagation();
+    const sw=el.offsetWidth, sh=el.offsetHeight, sx=e.clientX, sy=e.clientY;
+    const mv=ev=>{
+      el.style.width=Math.max(200,sw+ev.clientX-sx)+'px';
+      el.style.height=Math.max(120,sh+ev.clientY-sy)+'px';
+    };
+    const up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);};
+    addEventListener('pointermove',mv); addEventListener('pointerup',up);
+  });
+
+  focusWin(win);
+  return win;
+}
+
+function spawn(kind){
+  const off=(spawnN++%8)*24;
+  const title = kind==='game' ? 'Cellular Pong #'+(wins.filter(w=>w.kind==='game').length+1) : 'Notes';
+  return makeWindow(title,kind,40+off,20+off,kind==='game'?560:360,kind==='game'?420:260);
+}
+
+// Space goes to the focused pong window only, so notes can still be typed.
+document.addEventListener('keydown',e=>{
+  if(e.key===' ' && focused && focused.game && e.target.tagName!=='TEXTAREA'){
+    e.preventDefault(); focused.game.key(' ');
+  }
+});
+
+document.getElementById('bPong').onclick=()=>spawn('game');
+document.getElementById('bNotes').onclick=()=>spawn('notes');
+document.getElementById('bTile').onclick=()=>{
+  const n=wins.length; if(!n) return;
+  const cols=Math.ceil(Math.sqrt(n)), rows=Math.ceil(n/cols);
+  const W=desk.clientWidth/cols, H=desk.clientHeight/rows;
+  wins.forEach((w,i)=>{
+    Object.assign(w.el.style,{left:(i%cols)*W+'px',top:Math.floor(i/cols)*H+'px',width:(W-4)+'px',height:(H-4)+'px'});
+  });
+};
+document.getElementById('bCasc').onclick=()=>{
+  wins.forEach((w,i)=>{
+    Object.assign(w.el.style,{left:(40+i*24)+'px',top:(20+i*24)+'px'});
+    focusWin(w);
+  });
+};
+
+spawn('game');
+spawn('notes');
+</script>
+</body></html>
