@@ -1,0 +1,208 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Scurvy Sea: a realistic golden age voyage</title>
+<style>
+body{background:#0b1d2e;color:#e8dcc0;font-family:Georgia,serif;margin:0;padding:16px;max-width:900px}
+h1{color:#f2c14e;margin:0 0 4px} h3{color:#f2c14e;margin:14px 0 4px}
+.plot{font-style:italic;line-height:1.4;background:#12293f;padding:10px;border-radius:6px}
+.bars div{margin:3px 0;font-size:14px} .bar{display:inline-block;width:220px;height:12px;background:#1f3a54;vertical-align:middle;border-radius:3px;overflow:hidden}
+.bar i{display:block;height:100%;background:#d9534f} .good{background:#5cb85c!important}
+.stats{font-size:14px;margin:8px 0;display:flex;flex-wrap:wrap;gap:12px}
+button{background:#f2c14e;color:#0b1d2e;border:0;padding:7px 10px;margin:3px;border-radius:4px;cursor:pointer;font-family:inherit;font-size:14px}
+button:disabled{background:#3a4a5a;color:#7d8a98;cursor:not-allowed}
+#log{background:#08141f;height:220px;overflow-y:auto;padding:8px;font-size:13px;border:1px solid #1f3a54;border-radius:6px}
+#end{color:#ff8a80;font-size:18px;margin:10px 0}
+</style></head><body>
+<h1>Scurvy Sea</h1>
+<div class="plot">
+Anno 1718. You command the sloop <b>Mary Ann</b>, eleven men and a boy, out of Nassau with a letter of marque that expired last month. Port Royal lies 150 leagues away. Every watch you have eight hours of daylight to keep a ship alive: fix the position, keep the books honest, feed the men, air the stores, pump the bilge, scrub the deck and keep the crew from scurvy. Nothing works the way the almanac says it will. Do the tasks in order of danger, or lose the ship one small neglect at a time.
+</div>
+<div id="end"></div>
+<div class="stats" id="stats"></div>
+<div class="bars" id="bars"></div>
+<h3>Watch tasks <span id="hrs"></span></h3>
+<div id="actions"></div>
+<div>
+<button id="turnin">Turn in for the night (wastes remaining hours)</button>
+<button id="restart" style="display:none">Start a new voyage</button>
+</div>
+<h3>Ship's log</h3>
+<div id="log"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const clamp = (v, a = 0, b = 100) => Math.max(a, Math.min(b, v));
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pct = (v) => Math.round(v);
+let S, over = false;
+
+function init() {
+  S = { day: 1, hours: 8, gold: 150, limes: 12, biscuit: 90, pork: 40, water: 100,
+        clean: 60, hull: 100, bilge: 10, morale: 70, scurvy: 0, dist: 0, goal: 150,
+        sight: false, ledger: false, stores: false, lime: false };
+  over = false;
+  $('log').innerHTML = '';
+  $('end').textContent = '';
+  $('restart').style.display = 'none';
+  $('turnin').disabled = false;
+  note('Day 1. Nassau harbour falls astern. The purser hands you the book and says everything is in order.');
+  render();
+}
+
+function note(msg) {
+  const d = document.createElement('div');
+  d.textContent = 'Day ' + S.day + ': ' + msg;
+  $('log').prepend(d);
+}
+
+const ACTIONS = [
+  { h: 1, label: 'Take a noon sight with the quadrant (fix position)',
+    fn: () => { S.sight = true; note('The sun is up and you fix our position. The chart is no longer guesswork.'); } },
+  { h: 2, label: 'Steer toward Port Royal',
+    fn: () => {
+      let gain = rnd(9, 17);
+      if (!S.sight) { gain *= 0.5; note('Without a sight you steer by guesswork and lose half a day.'); }
+      if (S.hull < 40) gain *= 0.7;
+      if (S.morale < 30) gain *= 0.8;
+      S.dist += gain;
+      note('You make ' + Math.round(gain) + ' leagues on a ' + (S.hull < 40 ? 'labouring' : 'steady') + ' ship.');
+    } },
+  { h: 2, label: "Audit the purser's ledger and strongbox",
+    fn: () => { S.ledger = true; note('The ledger balances to the shilling. Nobody is skimming, for now.'); } },
+  { h: 1, label: 'Issue lime juice to every man',
+    fn: () => {
+      if (S.limes >= 1) { S.limes--; S.lime = true; note('Each man takes his lime juice and makes a face.'); }
+      else note('The lime casks are empty. The men look at their gums.');
+    } },
+  { h: 1, label: 'Inspect the stores for rot, weevils and rats',
+    fn: () => { S.stores = true; note('You pull the biscuit barrels into the light. Some are already moving.'); } },
+  { h: 2, label: 'Scrub the deck with sand and vinegar',
+    fn: () => { S.clean = clamp(S.clean + 25); S.morale = clamp(S.morale - 2); note('The deck is scrubbed. Sweat, but cleaner.'); } },
+  { h: 1, label: 'Man the pumps',
+    fn: () => { S.bilge = clamp(S.bilge - 30); note('Forty strokes and the bilge is down. The men curse you.'); } },
+  { h: 2, label: 'Mend the torn sails',
+    fn: () => { S.hull = clamp(S.hull + 8); note('The sailmaker stitches the foresail back together.'); } },
+  { h: 1, label: 'Read the Articles of Conduct to the crew',
+    fn: () => { S.morale = clamp(S.morale + 8); note('The crew listen, half asleep, and nod at the pay clauses.'); } },
+  { h: 2, label: 'Let the watch sleep',
+    fn: () => { S.morale = clamp(S.morale + 6); note('The off-watch gets a few hours of sleep in the hammocks.'); } },
+];
+
+function act(i) {
+  if (over) return;
+  const a = ACTIONS[i];
+  if (S.hours < a.h) return;
+  S.hours -= a.h;
+  a.fn();
+  if (S.hours <= 0) endDay();
+  check();
+  render();
+}
+
+function endDay() {
+  // Food and water
+  S.biscuit -= 8; S.pork -= 3; S.water -= 12;
+  if (S.pork < 0) { S.pork = 0; S.morale = clamp(S.morale - 8); }
+  if (S.biscuit < 0) { S.biscuit = 0; S.morale = clamp(S.morale - 15); note('The biscuit is gone. The men go hungry.'); }
+  if (!S.stores) { S.biscuit = Math.max(0, S.biscuit - 10); note('Unchecked stores: rats and weevils take a share of the biscuit.'); }
+  // Scurvy
+  if (S.lime) S.scurvy = clamp(S.scurvy - 4);
+  else { S.scurvy = clamp(S.scurvy + 9); note('No lime juice issued. Gums bleed and old wounds reopen.'); }
+  S.lime = false;
+  // Cleanliness and fever
+  S.clean = clamp(S.clean - 12);
+  if (S.clean < 30 && Math.random() < 0.35) { S.morale = clamp(S.morale - 10); note('A fever is going round the fo\'c\'sle in the fouled air.'); }
+  // Bilge
+  S.bilge = clamp(S.bilge + 12);
+  if (S.bilge > 50) S.hull = clamp(S.hull - 4);
+  if (S.bilge >= 100) { S.hull = clamp(S.hull - 15); note('Water is over the ceiling boards. The hold is flooding.'); }
+  // Theft
+  if (!S.ledger && Math.random() < 0.35) {
+    const lost = Math.round(rnd(20, 50));
+    S.gold = Math.max(0, S.gold - lost);
+    S.morale = clamp(S.morale - 5);
+    note('The purser\'s mate has been skimming. ' + lost + ' gold is missing from the chest.');
+  }
+  // Low morale
+  if (S.morale < 30) S.morale = clamp(S.morale - 3);
+  // Random events
+  const roll = Math.random();
+  if (roll < 0.2) {
+    const dmg = Math.round(rnd(5, 20));
+    S.hull = clamp(S.hull - dmg); S.bilge = clamp(S.bilge + 20);
+    note('A squall tears the rigging and the sea comes over the bow. Hull -' + dmg + '.');
+  } else if (roll < 0.4) {
+    if (S.morale > 50) {
+      const loot = Math.round(rnd(30, 80));
+      S.gold += loot; S.hull = clamp(S.hull - 10); S.morale = clamp(S.morale + 5);
+      note('A sloop runs up a black flag. You fight her off and take ' + loot + ' gold. Hull -10.');
+    } else {
+      const lost = Math.round(rnd(20, 60));
+      S.gold = Math.max(0, S.gold - lost);
+      note('A pirate ship takes you in the dark. The crew, unhappy, barely fight. ' + lost + ' gold is lost.');
+      S.morale = clamp(S.morale - 8);
+    }
+  }
+  // Mutiny
+  if (S.morale <= 10 && Math.random() < 0.3) {
+    lose('The crew mutinies at dawn and you are put over the side with a pistol and a bottle of water.');
+    return;
+  }
+  S.sight = false; S.ledger = false; S.stores = false;
+  S.day++;
+  S.hours = 8;
+  note('A new watch begins. Day ' + S.day + ' of the voyage.');
+}
+
+function check() {
+  if (over) return;
+  if (S.scurvy >= 100) return lose('Scurvy has taken the crew. Your gums rot away and you die on the quarterdeck. Buy limes next time.');
+  if (S.water <= 0) return lose('The water casks run dry. The last of the men drink seawater and die raving.');
+  if (S.hull <= 0) return lose('The Mary Ann breaks up in the next gale and goes down with all hands.');
+  if (S.dist >= S.goal) return win();
+}
+
+function lose(msg) {
+  over = true;
+  $('end').textContent = 'GAME OVER. ' + msg + ' (Day ' + S.day + ', gold ' + S.gold + ')';
+  $('restart').style.display = '';
+}
+
+function win() {
+  over = true;
+  $('end').textContent = 'You sight the batteries of Port Royal on day ' + S.day + ' with ' + S.gold + ' gold, ' + pct(S.scurvy) + '% scurvy, and ' + S.morale + ' morale. The harbour master is surprised to see you alive.';
+  $('restart').style.display = '';
+}
+
+function bar(label, v, good) {
+  return '<div>' + label + ': <span class="bar"><i class="' + (good ? 'good' : '') + '" style="width:' + clamp(v) + '%"></i></span> ' + pct(v) + '%</div>';
+}
+
+function render() {
+  $('stats').innerHTML =
+    '<span>Day ' + S.day + '</span><span>Gold ' + S.gold + '</span><span>Limes ' + S.limes +
+    '</span><span>Biscuit ' + S.biscuit + ' lb</span><span>Pork ' + S.pork + ' lb</span><span>Water ' + S.water +
+    ' gal</span><span>Progress ' + Math.round(S.dist) + '/' + S.goal + ' leagues</span>';
+  $('bars').innerHTML =
+    bar('Scurvy (lower is better)', S.scurvy, false) +
+    bar('Hull', S.hull, true) +
+    bar('Crew morale', S.morale, true) +
+    bar('Cleanliness', S.clean, true) +
+    bar('Bilge water (lower is better)', S.bilge, false);
+  $('hrs').textContent = '(' + S.hours + ' watch hours left)';
+  const box = $('actions');
+  box.innerHTML = '';
+  ACTIONS.forEach((a, i) => {
+    const b = document.createElement('button');
+    b.textContent = a.label + ' [' + a.h + 'h]';
+    b.disabled = over || S.hours < a.h;
+    b.onclick = () => act(i);
+    box.appendChild(b);
+  });
+  $('turnin').onclick = () => { if (!over) { endDay(); check(); render(); } };
+  $('turnin').disabled = over;
+}
+
+$('restart').onclick = init;
+init();
+</script>
+</body></html>
